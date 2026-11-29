@@ -21,7 +21,9 @@
   .badge.完了 { background: #d4edda; color: #1b6e2e; }
   .newbtn { width: 100%; padding: 8px; margin-top: 14px; border: 1px dashed #4a7bd0; color: #4a7bd0; background: none; border-radius: 6px; cursor: pointer; font-size: 13px; }
   .newbtn:hover { background: #eef3fb; }
-  .linkbtn { display: block; text-align: center; text-decoration: none; margin-top: 8px; border-style: solid; }
+  .linkbtn { display: block; text-align: left; text-decoration: none; margin-top: 4px; border-style: solid; padding: 7px 10px; }
+  .videobtn { display: inline-block; margin: 0 0 10px; padding: 6px 12px; border: 1px solid #4a7bd0; border-radius: 5px;
+              background: #eef3fb; color: #4a7bd0; text-decoration: none; font-size: 13px; }
 
   /* ---- 右: 詳細 ---- */
   .main { flex: 1; overflow-y: auto; padding: 22px 28px; }
@@ -71,7 +73,8 @@
     <h1>🧪 実験記録</h1>
     <div id="expList"></div>
     <button class="newbtn" onclick="createExperiment()">＋ 新規実験を追加</button>
-    <a class="newbtn linkbtn" href="/single">🎬 単体文字動画で認識（実験5）</a>
+    <div class="cat" style="margin-top:18px">🎬 動画を見ながら実験</div>
+    <div id="videoLinks"></div>
   </div>
   <div class="main" id="main">
     <div class="placeholder">左の一覧から実験を選択してください</div>
@@ -81,6 +84,18 @@
 <script>
 let current = null;   // 現在編集中の実験（フル）
 let listCache = [];
+let videoExps = {};   // 動画で行える実験（/api/single/experiments）
+
+function videoExpFor(e) {
+  return Object.values(videoExps).find(x => x.title === e.title) ||
+         Object.values(videoExps).find(x => x.category === e.category);
+}
+async function loadVideoExps() {
+  try { videoExps = await (await fetch('/api/single/experiments')).json(); } catch (err) { videoExps = {}; }
+  document.getElementById('videoLinks').innerHTML = Object.values(videoExps)
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map(x => `<a class="newbtn linkbtn" href="/video/${x.key}">${esc(x.name)}</a>`).join('');
+}
 
 /* ---------------- 一覧 ---------------- */
 async function loadList(selectId) {
@@ -121,6 +136,7 @@ function render() {
   const main = document.getElementById('main');
   main.innerHTML = `
     <h2><input id="f_title" value="${esc(e.title)}" onchange="mark()"></h2>
+    ${videoExpFor(e) ? `<a class="videobtn" href="/video/${videoExpFor(e).key}">🎬 この実験を動画を見ながら行う</a>` : ''}
     <div class="meta-grid">
       <div class="field"><label>カテゴリ</label><input type="text" id="f_category" value="${esc(e.category)}" onchange="mark()"></div>
       <div class="field"><label>状態</label>
@@ -293,7 +309,7 @@ function esc(s) {
   return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
-loadList();
+loadVideoExps().then(() => loadList());
 </script>
 </body>
 </html>
