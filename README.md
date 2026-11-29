@@ -25,12 +25,36 @@
 
 | 実験 | 画面 | 見る動画 | モデル | 正解 |
 |---|---|---|---|---|
-| 1. 手型モデル（7クラスSVM） | `/video/handshape` | 静止指文字 | fingerspelling-handshape の `best_skeleton_7class_svm_model.pkl` | 手型クラス0〜6（かなから自動。fingerspelling-handshape の対応表） |
-| 2. 動作モデル（Transformer vs 1D-CNN） | `/video/motion` | 動作指文字 | fingerspelling-motion の `transformer_<特徴量>.pt` と `cnn_<特徴量>.pt` | 動きクラス（かなから自動。「手の動き 5クラス分類/クラスN/かな」のフォルダ構成） |
+| 1. 手型モデル（7クラスSVM） | `/video/handshape` | 手型クラスの表にある文字 | fingerspelling-handshape の `best_skeleton_7class_svm_model.pkl` | 手型クラス0〜6（下の表。文字かクラスで選ぶ） |
+| 2. 動作モデル（Transformer vs 1D-CNN） | `/video/motion` | 動きクラスの表にある文字 | fingerspelling-motion の `transformer_<特徴量>.pt` と `cnn_<特徴量>.pt` | 動きクラス0〜4（下の表。文字かクラスで選ぶ） |
 | 4. 単体認識（静止/動作/統一モデル） | `/video/unit` | すべて | fingerspelling-character の静止SVM・動作Transformer・統一モデル | かな |
 
 - 動画・正解の文字（かな）・右手の骨格は3つの実験で共通。正解を一度入れれば、どの実験でも使われる
-- 1. 手型は静止指文字、2. 動作は動作指文字だけが対象。それ以外は「対象外」（一覧の「対象の動画」で絞り込める）
+- 手型・動作の実験では、動画を見て **文字を選ぶ**（その文字のクラスが正解になる）か、**クラスを直接選ぶ**（文字がわからないとき）。
+  クラスで選んだ正解は `data/video_class_labels.csv` に実験ごとに保存し、文字より優先する。文字を選び直すとクラスの指定は消える
+- 表にない文字（促音など）は「対象外」
+
+手型クラス（`singlechar.py` の `HANDSHAPE_CLASSES`）
+
+| クラス | 文字 |
+|---|---|
+| 0 | い，き，ぎ，ち，ぢ，つ，づ，へ，べ，ぺ，や |
+| 1 | あ，え，さ，ざ，た，だ |
+| 2 | し，じ，す，ず，せ，ぜ，ふ，ぶ，ぷ，む，も，る，れ（ぷ は ふ・ぶ と同じクラスにした） |
+| 3 | ま，み，ゆ，わ |
+| 4 | う，と，ど，な，に，は，ば，ぱ，ら，り，ろ |
+| 5 | ー，お，か，が，こ，ご，そ，ぞ，ぬ，の，ひ，び，ぴ，を，ん |
+| 6 | く，ぐ，け，げ，て，で，ね，ほ，ぼ，ぽ，め，よ |
+
+動きクラス（`MOTION_CLASSES`）
+
+| クラス | 文字 |
+|---|---|
+| 0 | 静止指文字（五十音のうち も・の・り・ん 以外） |
+| 1 | も |
+| 2 | 濁点の文字 |
+| 3 | ー と半濁点の文字 |
+| 4 | の，り，ん（斜めの動き） |
 - 手型モデルは学習と同じ32次元特徴量を手が取れたフレームごとに計算し、連続10フレームずつSVMに入れた確率の平均で動画を分類する
   （手が取れたフレームが10未満なら等間隔に選び直して10フレームにする）
 - 動作モデルは fingerspelling-motion の recognize_video.py と同じく、動画全体の特徴量を標準化して1回で分類する
@@ -79,7 +103,6 @@
 | 静止・動作・統一モデル | `fingerspelling-character/results/models/` の `svm_H3+O.joblib`、`dynamic_transformer_H3+O+M.pt`、`unified_transformer_S+H3+O+M.pt` |
 | 手型モデル | 上へ4階層まで `fingerspelling-handshape/手型モデル` か `手型モデル` を探す。`skeleton_models/` の SVM と scaler |
 | 動作モデル | 上へ4階層まで `fingerspelling-motion` か `動作モデル` を探す。`results/models/transformer_base+A.pt`、`cnn_base+A.pt` |
-| 手の動き 5クラス分類 | fingerspelling-character の2つ上の `Fingerspelling/Video/transformer訓練/手の動き 5クラス分類` |
 
 ### 起動（fingerspelling-character と同じ環境で）
 

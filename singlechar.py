@@ -14,8 +14,8 @@
   2. 動画を選ぶ → 右手の骨格を取る（右手が1フレームも取れなければ「未検出」。自動再生しない）
   3. その実験のモデルで認識する（結果は保存して、何度見ても計算し直さない）
   4. 動画を見て正解の文字（かな）を入力する。正解は3つの実験で共通（data/single_char_labels.csv）
-     手型・動きの正解クラスは、かなから自動で決める（手型: fingerspelling-handshape の対応表、
-     動き: 「手の動き 5クラス分類/クラスN/かな」のフォルダ構成）
+     手型・動きの正解クラスは、かなから自動で決める（HANDSHAPE_CLASSES・MOTION_CLASSES の対応表）。
+     文字ではなくクラスで正解を入れることもできる（data/video_class_labels.csv。実験ごと）
   5. 正解と認識結果を比べて自動判定。おかしければ手で修正できる
   6. 集計して、実験記録の表に反映する
 
@@ -40,6 +40,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / 'data'
 SETTINGS_PATH = DATA_DIR / 'single_char_settings.json'
 LABELS_CSV = DATA_DIR / 'single_char_labels.csv'
+CLASS_LABELS_CSV = DATA_DIR / 'video_class_labels.csv'   # 文字ではなくクラスで入れた正解（実験ごと）
 LANDMARK_CACHE = DATA_DIR / 'single_char_landmarks'
 PLAYBACK_CACHE = DATA_DIR / 'single_char_playback'     # ブラウザで再生できない動画を H.264 に変換したもの
 DB_PATH = DATA_DIR / 'experiments.db'
@@ -50,14 +51,14 @@ EXPERIMENTS = {
     'handshape': {
         'name': '1. 手型モデル（7クラスSVM）', 'short': '1. 手型モデル',
         'title': '手型モデル精度（7クラスSVM）', 'category': '1. 手型モデル',
-        'kind': 'class', 'target': '静止指文字', 'models': ['handshape7'],
-        'about': '静止指文字の動画が、正しい手型クラス（0〜6）に分類されるかを見る。動作指文字は対象外',
+        'kind': 'class', 'target': '手型クラスの表にある文字', 'models': ['handshape7'],
+        'about': '動画の手型が、正しい手型クラス（0〜6）に分類されるかを見る。正解は文字かクラスで選ぶ',
     },
     'motion': {
         'name': '2. 動作モデル（Transformer vs 1D-CNN）', 'short': '2. 動作モデル',
         'title': '動作モデル比較（Transformer vs 1D-CNN）', 'category': '2. 動作モデル',
-        'kind': 'class', 'target': '動作指文字', 'models': ['motion_transformer', 'motion_cnn'],
-        'about': '動作指文字の動画が、正しい動きクラスに分類されるかを Transformer と 1D-CNN で比べる。静止指文字は対象外',
+        'kind': 'class', 'target': '動きクラスの表にある文字', 'models': ['motion_transformer', 'motion_cnn'],
+        'about': '動画の動きが、正しい動きクラス（0〜4）に分類されるかを Transformer と 1D-CNN で比べる。正解は文字かクラスで選ぶ',
     },
     'unit': {
         'name': '4. 単体認識（静止/動作/統一モデル）', 'short': '4. 単体認識',
@@ -79,9 +80,28 @@ MODEL_KINDS = [
 ]
 MODEL_BY_KEY = {m['key']: m for m in MODEL_KINDS}
 
-# 手型クラスの名前（fingerspelling-handshape の README と同じ）
-HANDSHAPE_NAMES = {0: '小指伸び', 1: '親指のみor全て曲げ', 2: '親指+人差し', 3: '人差し+中指+薬指',
-                   4: '人差し+中指', 5: '人差し指のみ', 6: '全て伸びor親指のみ曲'}
+# 正解のクラス分け（かな → クラス）。動画を見ながら判定するときの正解に使う
+HANDSHAPE_CLASSES = {
+    0: 'いきぎちぢつづへべぺや',
+    1: 'あえさざただ',
+    2: 'しじすずせぜふぶぷむもるれ',   # ぷ は指定に無かったので、ふ・ぶ と同じクラス2にした
+    3: 'まみゆわ',
+    4: 'うとどなにはばぱらりろ',
+    5: 'ーおかがこごそぞぬのひびぴをん',
+    6: 'くぐけげてでねほぼぽめよ',
+}
+KANA_BASIC = 'あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをん'
+DAKUTEN = 'がぎぐげござじずぜぞだぢづでどばびぶべぼ'
+HANDAKUTEN = 'ぱぴぷぺぽ'
+MOTION_CLASSES = {
+    1: 'も',
+    2: DAKUTEN,
+    3: 'ー' + HANDAKUTEN,
+    4: 'のりん',
+}
+MOTION_CLASSES[0] = ''.join(k for k in KANA_BASIC if not any(k in v for v in MOTION_CLASSES.values()))
+MOTION_CLASSES = dict(sorted(MOTION_CLASSES.items()))
+MOTION_NAMES = {0: '静止指文字', 1: '「も」', 2: '濁点の文字', 3: '「ー」と半濁点の文字', 4: '斜めの動き：の・り・ん'}
 JUDGES = ['正認識', '誤認識', '未検出', '対象外']
 
 
@@ -148,7 +168,6 @@ def default_settings():
         'motion_repo': str(motion),
         'motion_transformer_model': str(motion / 'results' / 'models' / 'transformer_base+A.pt'),
         'motion_cnn_model': str(motion / 'results' / 'models' / 'cnn_base+A.pt'),
-        'motion_class_dir': str(video_root / 'transformer訓練' / '手の動き 5クラス分類'),
         'flip': False,
         'show_result': 'after_play',     # after_play: 1回再生し終わってから結果を出す / immediately
     }
@@ -230,7 +249,7 @@ def save_settings(new):
     return s
 
 
-DIR_SETTINGS = ['character_repo', 'handshape_dir', 'motion_repo', 'motion_class_dir']
+DIR_SETTINGS = ['character_repo', 'handshape_dir', 'motion_repo']
 FILE_SETTINGS = ['static_model', 'dynamic_model', 'unified_model', 'handshape_model', 'handshape_scaler',
                  'motion_transformer_model', 'motion_cnn_model']
 
@@ -538,101 +557,108 @@ def model_classes(setting, kind='char'):
     return cached(('classes', path, mtime), lambda: list(load_model(path, kind)['classes']))
 
 
-STATIC_FALLBACK = list('あいうえおかきくけこさしすせそたちつてとなにぬねはひふへほまみむめやゆよらるれろわ')
-
-
-def static_kana():
-    """静止指文字（fingerspelling-character の静止SVMが認識できる文字。無ければ五十音から動作指文字を除いたもの）"""
-    return set(model_classes('static_model') or STATIC_FALLBACK)
-
-
 def handshape_map():
-    """かな → 手型クラス（fingerspelling-handshape の HAND_SHAPE_CLASSES）"""
-    return cached('handshape_map', lambda: {k: int(v) for k, v in handshape_module().HAND_SHAPE_CLASSES.items()})
+    """かな → 手型クラス（HANDSHAPE_CLASSES）"""
+    return {k: c for c, ks in HANDSHAPE_CLASSES.items() for k in ks}
 
 
 def motion_map():
-    """かな → 動きクラス（「手の動き 5クラス分類/クラスN/かな」のフォルダ構成から）"""
-    import re
-    import unicodedata
-    root = Path(load_settings()['motion_class_dir']).expanduser()
-
-    def make():
-        out = {}
-        if not root.is_dir():
-            return out
-        for cdir in root.iterdir():
-            m = re.search(r'\d+', unicodedata.normalize('NFKC', cdir.name))
-            if not (cdir.is_dir() and m):
-                continue
-            for kdir in cdir.iterdir():
-                if kdir.is_dir():
-                    out[unicodedata.normalize('NFC', kdir.name).strip()] = int(m.group())
-        return out
-    return cached(('motion_map', str(root)), make)
+    """かな → 動きクラス（MOTION_CLASSES）"""
+    return {k: c for c, ks in MOTION_CLASSES.items() for k in ks}
 
 
-def dynamic_kana():
-    """動作指文字（fingerspelling-character の動作モデルが認識できる文字。無ければ動きクラスの対応表の文字）"""
-    return set(model_classes('dynamic_model') or motion_map())
+def class_defs(exp):
+    """クラスの一覧（画面の正解の選択肢）: [{class, name, kana}]"""
+    if exp == 'handshape':
+        return [{'class': str(c), 'name': f'クラス{c}', 'kana': list(ks)} for c, ks in HANDSHAPE_CLASSES.items()]
+    if exp == 'motion':
+        return [{'class': str(c), 'name': f'クラス{c}（{MOTION_NAMES[c]}）', 'kana': list(ks)} for c, ks in MOTION_CLASSES.items()]
+    return []
 
 
 def class_name(model_key, cls):
     """画面に出すクラス名"""
     t = MODEL_BY_KEY[model_key]['type']
     if t == 'handshape' and str(cls).isdigit():
-        return f'クラス{cls}（{HANDSHAPE_NAMES.get(int(cls), "")}）'
+        return f'クラス{cls}'
     if t == 'motion' and str(cls).isdigit():
-        kana = sorted(k for k, v in motion_map().items() if v == int(cls) and k in dynamic_kana())
-        return f'クラス{cls}（{"・".join(kana)}）' if kana else f'クラス{cls}'
+        return f'クラス{cls}（{MOTION_NAMES.get(int(cls), "")}）'
     return str(cls)
 
 
-def target_of(model_key, label, result=None):
-    """正解の文字から、そのモデルの正解（文字またはクラス番号の文字列）を求める。対象外なら None"""
+def target_of(model_key, label, result=None, cls_label=''):
+    """
+    正解の文字（またはクラスで入れた正解）から、そのモデルの正解（文字またはクラス番号の文字列）を求める。対象外なら None
+    手型・動作はクラスで入れた正解があればそれを使い、無ければ文字からクラスを決める
+    """
+    t = MODEL_BY_KEY[model_key]['type']
+    if t != 'char' and cls_label != '' and cls_label is not None:
+        return str(cls_label)
     if not label:
         return None
-    t = MODEL_BY_KEY[model_key]['type']
     if t == 'char':
         classes = json.loads((result or {}).get('classes') or '[]')
         return label if (not classes or label in classes) else None
-    if t == 'handshape':
-        hm = handshape_map()
-        return str(hm[label]) if (label in static_kana() and label in hm) else None
-    mm = motion_map()
-    return str(mm[label]) if (label in dynamic_kana() and label in mm) else None
+    mp = handshape_map() if t == 'handshape' else motion_map()
+    return str(mp[label]) if label in mp else None
+
+
+def load_class_labels(exp):
+    """クラスで入れた正解 {動画: クラス}（実験ごと）"""
+    if not CLASS_LABELS_CSV.exists():
+        return {}
+    with open(CLASS_LABELS_CSV, encoding='utf-8-sig', newline='') as f:
+        return {r['video']: r['class'] for r in csv.DictReader(f) if r.get('exp') == exp and r.get('class', '') != ''}
+
+
+def save_class_label(video, exp, cls):
+    rows = []
+    if CLASS_LABELS_CSV.exists():
+        with open(CLASS_LABELS_CSV, encoding='utf-8-sig', newline='') as f:
+            rows = [r for r in csv.DictReader(f) if not (r['video'] == video and r.get('exp') == exp)]
+    if cls != '' and cls is not None:
+        rows.append({'video': video, 'exp': exp, 'class': str(cls), 'updated_at': datetime.now().isoformat(timespec='seconds')})
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    with open(CLASS_LABELS_CSV, 'w', encoding='utf-8-sig', newline='') as f:
+        w = csv.DictWriter(f, fieldnames=['video', 'exp', 'class', 'updated_at'])
+        w.writeheader()
+        w.writerows(sorted(rows, key=lambda r: (r['exp'], r['video'])))
 
 
 # ---------------------------------------------------------------- 判定・集計
-def judge(result, label, model_key='static'):
+def judge(result, label, model_key='static', cls_label=''):
     """自動判定（手での修正があればそちらを優先）。正解が未入力なら None"""
     if result is None:
         return None
     if result.get('override'):
         return result['override']
-    if label and target_of(model_key, label, result) is None:
-        return '対象外'          # そのモデルで見ない文字（例: 手型モデルに動作指文字）
+    has_gt = bool(label) or (cls_label != '' and cls_label is not None)
+    tgt = target_of(model_key, label, result, cls_label)
+    if has_gt and tgt is None:
+        return '対象外'          # そのモデルで見ない文字（例: 静止SVM に動作指文字）
     if not result.get('predicted'):
         return '未検出'          # 右手が1フレームも取れなかった（正解が未入力でも未検出として数える）
-    if not label:
+    if not has_gt:
         return None
-    return '正認識' if result['predicted'] == target_of(model_key, label, result) else '誤認識'
+    return '正認識' if result['predicted'] == tgt else '誤認識'
 
 
-def auto_judge(result, label, model_key='static'):
+def auto_judge(result, label, model_key='static', cls_label=''):
     r = dict(result or {})
     r['override'] = ''
-    return judge(r, label, model_key) if result else None
+    return judge(r, label, model_key, cls_label) if result else None
 
 
-def video_info(video, exp='unit', labels=None, results=None):
+def video_info(video, exp='unit', labels=None, results=None, class_labels=None):
     labels = load_labels() if labels is None else labels
+    class_labels = load_class_labels(exp) if class_labels is None else class_labels
     res = get_results(video) if results is None else results
     label = labels.get(video, '')
-    out = {'video': video, 'label': label, 'models': {}, 'targets': {}}
+    cls_label = class_labels.get(video, '')
+    out = {'video': video, 'label': label, 'class_label': cls_label, 'models': {}, 'targets': {}}
     for m in models_of(exp):
         r = res.get(m['key'])
-        tgt = target_of(m['key'], label, r) if label else None
+        tgt = target_of(m['key'], label, r, cls_label)
         out['targets'][m['key']] = {'value': tgt, 'name': class_name(m['key'], tgt) if tgt is not None else None}
         if r is None:
             out['models'][m['key']] = None
@@ -642,12 +668,13 @@ def video_info(video, exp='unit', labels=None, results=None):
             'predicted': r['predicted'], 'predicted_name': class_name(m['key'], r['predicted']) if r['predicted'] else '',
             'top': [[c, p, class_name(m['key'], c)] for c, p in top],
             'hand_rate': r['hand_rate'], 'frames': r['frames'],
-            'override': r['override'] or '', 'judge': judge(r, label, m['key']), 'auto': auto_judge(r, label, m['key']),
+            'override': r['override'] or '', 'judge': judge(r, label, m['key'], cls_label),
+            'auto': auto_judge(r, label, m['key'], cls_label),
             'updated_at': r['updated_at'],
         }
     got = [res[m['key']] for m in models_of(exp) if m['key'] in res]
     out['undetected'] = bool(got) and all(not r['predicted'] for r in got)
-    out['applicable'] = (not label) or any(t['value'] is not None for t in out['targets'].values())
+    out['applicable'] = (not label and not cls_label) or any(t['value'] is not None for t in out['targets'].values())
     return out
 
 
@@ -664,6 +691,7 @@ def summary(folder=None, exp='unit'):
     """モデルごとの集計。folder を指定するとそのフォルダだけ、省略すると登録したすべてのフォルダ"""
     from sklearn.metrics import precision_recall_fscore_support
     labels = load_labels()
+    class_labels = load_class_labels(exp)
     res = all_results()
     videos = set(list_videos(folder))
     out = []
@@ -675,9 +703,10 @@ def summary(folder=None, exp='unit'):
             if r is None:
                 continue
             label = labels.get(v, '')
-            j = judge(r, label, m['key'])
+            cl = class_labels.get(v, '')
+            j = judge(r, label, m['key'], cl)
             t[j or '未判定'] += 1
-            tgt = target_of(m['key'], label, r)
+            tgt = target_of(m['key'], label, r, cl)
             if j in ('正認識', '誤認識', '未検出') and tgt is not None:
                 pc = per_class.setdefault(tgt, {'サンプル数': 0, '正認識': 0, '誤認識': 0, '未検出': 0})
                 pc['サンプル数'] += 1
@@ -816,6 +845,25 @@ def relink_records():
                 w.writerow(['video', 'label', 'updated_at'])
                 for r in sorted(rows, key=lambda r: r['video']):
                     w.writerow([r['video'], r.get('label', ''), r.get('updated_at', '')])
+    # クラスで入れた正解
+    if CLASS_LABELS_CSV.exists():
+        with open(CLASS_LABELS_CSV, encoding='utf-8-sig', newline='') as f:
+            crows = list(csv.DictReader(f))
+        have = {(r['video'], r['exp']) for r in crows}
+        changed = False
+        for r in crows:
+            if r['video'] in current:
+                continue
+            cands = target(r['video'])
+            if len(cands) == 1 and (cands[0], r['exp']) not in have:
+                have.add((cands[0], r['exp']))
+                r['video'] = cands[0]
+                changed = True
+        if changed:
+            with open(CLASS_LABELS_CSV, 'w', encoding='utf-8-sig', newline='') as f:
+                w = csv.DictWriter(f, fieldnames=['video', 'exp', 'class', 'updated_at'])
+                w.writeheader()
+                w.writerows(crows)
     # 認識結果
     with db() as con:
         videos = [r[0] for r in con.execute('SELECT DISTINCT video FROM single_char_results')]
@@ -862,11 +910,13 @@ def api_settings():
 def api_videos():
     exp = get_exp(request.args.get('exp', 'unit'))
     labels = load_labels()
+    cls = load_class_labels(exp)
     res = all_results()
     out = []
     for v in list_videos():
-        info = video_info(v, exp, labels, res.get(v, {}))
-        out.append({'video': v, 'folder': folder_of(v), 'label': info['label'], 'undetected': info['undetected'],
+        info = video_info(v, exp, labels, res.get(v, {}), cls)
+        out.append({'video': v, 'folder': folder_of(v), 'label': info['label'], 'class_label': info['class_label'],
+                    'undetected': info['undetected'],
                     'applicable': info['applicable'],
                     'recognized': any(x is not None for x in info['models'].values()),
                     'done': {k: (x['judge'] if x else None) for k, x in info['models'].items()}})
@@ -988,8 +1038,26 @@ def api_recognize():
 def api_label():
     d = request.json or {}
     resolve_video(d.get('video', ''))
+    exp = req_exp()
     save_label(d['video'], d.get('label', ''))
-    return jsonify(video_info(d['video'], req_exp()))
+    if EXPERIMENTS[exp]['kind'] == 'class':          # 文字で選び直したら、クラスで入れた正解は消す（文字からクラスを決める）
+        save_class_label(d['video'], exp, '')
+    return jsonify(video_info(d['video'], exp))
+
+
+@bp.route('/api/single/class_label', methods=['PUT'])
+def api_class_label():
+    """文字ではなくクラスで正解を入れる（手型・動作の実験）。空にすると文字からクラスを決める"""
+    d = request.json or {}
+    exp = req_exp()
+    resolve_video(d.get('video', ''))
+    save_class_label(d['video'], exp, d.get('class', ''))
+    return jsonify(video_info(d['video'], exp))
+
+
+@bp.route('/api/single/classdefs')
+def api_classdefs():
+    return jsonify(class_defs(req_exp()))
 
 
 @bp.route('/api/single/override', methods=['PUT'])
@@ -1041,6 +1109,7 @@ def api_export():
     import io
     exp = req_exp()
     labels = load_labels()
+    cls = load_class_labels(exp)
     res = all_results()
     buf = io.StringIO()
     w = csv.writer(buf)
@@ -1049,7 +1118,7 @@ def api_export():
         head += [f"{m['name']}_正解", f"{m['name']}_認識", f"{m['name']}_判定", f"{m['name']}_確率"]
     w.writerow(head)
     for v in list_videos():
-        info = video_info(v, exp, labels, res.get(v, {}))
+        info = video_info(v, exp, labels, res.get(v, {}), cls)
         row = [folder_of(v), v, info['label']]
         for m in models_of(exp):
             x = info['models'][m['key']]

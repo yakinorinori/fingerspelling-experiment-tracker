@@ -47,6 +47,11 @@
   .palette button:hover { background: #eef3fb; }
   .palette button.on { background: #4a7bd0; border-color: #4a7bd0; color: #fff; font-weight: bold; }
   .palette .grp { font-size: 11px; color: #889; width: 100%; margin-top: 4px; }
+  .clsrow { display: flex; gap: 8px; align-items: center; width: 100%; padding: 3px 4px; border-radius: 6px; }
+  .clsrow.cur { background: #e3edfb; }
+  .clsrow .clsbtn { width: 210px; height: 32px; font-size: 12px; text-align: left; padding: 0 8px; flex-shrink: 0; }
+  .clsrow .kanas { display: flex; flex-wrap: wrap; gap: 3px; }
+  .clsrow .kanas button { width: 30px; height: 30px; font-size: 15px; }
   .labelrow { display: flex; gap: 8px; align-items: center; font-size: 13px; }
   .labelrow input { width: 80px; padding: 5px 7px; border: 1px solid #ccc; border-radius: 5px; font-size: 15px; }
   .hint { font-size: 11px; color: #889; margin-top: 6px; }
@@ -127,9 +132,9 @@
       <button class="act secondary" onclick="go(1)">次 →</button>
     </div>
 
-    <div class="section-title">正解の文字（動画を見て入力。data/single_char_labels.csv に保存され、次回も使われます）</div>
+    <div class="section-title" id="labelTitle">正解の文字（動画を見て入力。data/single_char_labels.csv に保存され、次回も使われます）</div>
     <div class="labelrow">
-      <span>正解:</span><b id="curLabel" style="font-size:22px; min-width:30px">－</b>
+      <span>正解:</span><b id="curLabel" style="font-size:20px; min-width:30px">－</b>
       <input type="text" id="labelInput" placeholder="直接入力" onkeydown="if(event.key==='Enter'){setLabel(this.value.trim()); this.value='';}">
       <button class="act secondary" onclick="setLabel('')">正解を消す</button>
     </div>
@@ -174,7 +179,7 @@ const JUDGES = ['正認識', '誤認識', '未検出', '対象外'];
 const FILTERS = {
   target: ['対象の動画', v => v.applicable],
   all: ['すべて', v => true],
-  nolabel: ['正解未入力', v => !v.label && !v.undetected],
+  nolabel: ['正解未入力', v => !v.label && (v.class_label === '' || v.class_label === undefined) && !v.undetected],
   unrec: ['未認識', v => !v.recognized],
   wrong: ['誤認識あり', v => Object.values(v.done).includes('誤認識')],
   undet: ['未検出', v => v.undetected],
@@ -208,7 +213,7 @@ function renderList() {
   document.getElementById('videoList').innerHTML = visible().map(v => `
     <div class="vitem ${v.video === cur ? 'active' : ''}" onclick="openVideo('${encodeURIComponent(v.video)}')">
       <div class="name">${esc(v.video)}</div>
-      <div class="marks"><span class="lbl">${esc(v.label) || '<span style="color:#bbb">？</span>'}</span>
+      <div class="marks"><span class="lbl">${esc(v.label) || (v.class_label !== '' && v.class_label !== undefined ? 'C' + esc(v.class_label) : '') || '<span style="color:#bbb">？</span>'}</span>
         ${v.undetected ? '<span class="dot j-未検出">未検出</span>' :
           MODELS.map(m => v.done[m.key] ? `<span class="dot j-${v.done[m.key]}" title="${m.label}">${MODELS.length > 1 ? m.name.slice(0, 3) + ':' : ''}${v.done[m.key]}</span>` : '').join('')}
       </div>
@@ -273,7 +278,9 @@ async function loadClasses() {
   classes = d.classes; classKinds = d.kinds;
   renderPalette();
 }
+let classDefs = [];   // 手型・動作の実験：クラスとその文字
 function renderPalette() {
+  if (EXPCONF.kind === 'class' && classDefs.length) return renderClassPalette();
   const statics = classes.filter(c => (classKinds[c] || []).includes('static'));
   const others = classes.filter(c => !statics.includes(c));
   const btn = c => `<button class="${curInfo && curInfo.label === c ? 'on' : ''}" onclick="setLabel('${c}')">${esc(c)}</button>`;
@@ -282,9 +289,39 @@ function renderPalette() {
   if (others.length) html += `<div class="grp">${statics.length ? '動作指文字（濁音・半濁音・長音など）' : '文字'}</div>` + others.map(btn).join('');
   document.getElementById('palette').innerHTML = html;
 }
+function currentClass() {
+  // 正解のクラス（クラスで入れた正解があればそれ、無ければ文字から）
+  if (!curInfo) return '';
+  if (curInfo.class_label !== '' && curInfo.class_label !== undefined) return String(curInfo.class_label);
+  const d = classDefs.find(x => x.kana.includes(curInfo.label));
+  return d ? d.class : '';
+}
+function renderClassPalette() {
+  const cls = currentClass();
+  const byClass = curInfo && curInfo.class_label !== '' && curInfo.class_label !== undefined;
+  document.getElementById('palette').innerHTML = classDefs.map(d => `
+    <div class="clsrow ${d.class === cls ? 'cur' : ''}">
+      <button class="clsbtn ${byClass && d.class === cls ? 'on' : ''}" onclick="setClassLabel('${d.class}')" title="文字ではなくクラスで正解を選ぶ">${esc(d.name)}</button>
+      <span class="kanas">${d.kana.map(k => `<button class="${curInfo && !byClass && curInfo.label === k ? 'on' : ''}" onclick="setLabel('${k}')">${esc(k)}</button>`).join('')}</span>
+    </div>`).join('');
+}
 function renderLabel() {
-  document.getElementById('curLabel').textContent = (curInfo && curInfo.label) || '－';
+  let text = (curInfo && curInfo.label) || '－';
+  if (EXPCONF.kind === 'class' && curInfo) {
+    const cls = currentClass();
+    const d = classDefs.find(x => x.class === cls);
+    const byClass = curInfo.class_label !== '' && curInfo.class_label !== undefined;
+    text = byClass ? `${d ? d.name : 'クラス' + cls}（クラスで選択）`
+         : curInfo.label ? `${curInfo.label} → ${d ? d.name : '対象外（クラスの表に無い文字）'}` : '－';
+  }
+  document.getElementById('curLabel').textContent = text;
   renderPalette();
+}
+async function setClassLabel(cls) {
+  if (!cur) return;
+  curInfo = await (await fetch(q('/api/single/class_label'), {method: 'PUT', headers: {'Content-Type': 'application/json'},
+                                                            body: JSON.stringify({video: cur, class: cls})})).json();
+  renderLabel(); renderResults(); updateListItem();
 }
 async function setLabel(label) {
   if (!cur) return;
@@ -307,7 +344,7 @@ function renderResults() {
     const r = curInfo.models[m.key];
     const tg = curInfo.targets[m.key] || {};
     const tgLine = EXPCONF.kind === 'class'
-      ? `<div class="tops">正解: ${curInfo.label ? (tg.name ? '<b>' + esc(tg.name) + '</b>' : `対象外（${EXPCONF.target}ではない）`) : '正解の文字が未入力'}</div>` : '';
+      ? `<div class="tops">正解: ${(curInfo.label || curInfo.class_label) ? (tg.name ? '<b>' + esc(tg.name) + '</b>' : `対象外（${EXPCONF.target}ではない）`) : '未入力'}</div>` : '';
     if (!r) return `<div class="mcard"><h3>${m.label}</h3>${tgLine}<div class="tops">モデルが無いか、まだ認識していません（⚙設定でモデルの場所を確認）</div></div>`;
     const j = r.judge;
     return `<div class="mcard">
@@ -340,7 +377,7 @@ async function rerun() {
 function updateListItem() {
   const v = videos.find(x => x.video === cur);
   if (v && curInfo) {
-    v.label = curInfo.label; v.undetected = curInfo.undetected;
+    v.label = curInfo.label; v.class_label = curInfo.class_label; v.undetected = curInfo.undetected;
     v.recognized = MODELS.some(m => curInfo.models[m.key]);
     MODELS.forEach(m => v.done[m.key] = curInfo.models[m.key] ? curInfo.models[m.key].judge : null);
   }
@@ -428,7 +465,6 @@ const SETTING_FIELDS = [
   ['motion_repo', '2. 動作：fingerspelling-motion（動作モデル）のフォルダ'],
   ['motion_transformer_model', '2. 動作：Transformer（results/models/transformer_<特徴量>.pt）'],
   ['motion_cnn_model', '2. 動作：1D-CNN（results/models/cnn_<特徴量>.pt）'],
-  ['motion_class_dir', '2. 動作：「手の動き 5クラス分類」フォルダ（クラスN/かな の構成から、かな→動きクラスを決める）'],
 ];
 async function loadSettings() {
   const d = await (await fetch('/api/single/settings')).json();
@@ -506,11 +542,14 @@ async function relink() {
   document.getElementById('expSel').innerHTML = Object.values(EXPS).sort((a, b) => a.name.localeCompare(b.name))
     .map(x => `<option value="${x.key}" ${x.key === EXP ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
   document.getElementById('expAbout').textContent = EXPCONF.about;
+  if (EXPCONF.kind === 'class')
+    document.getElementById('labelTitle').textContent = '正解（動画を見て、文字かクラスを選ぶ。文字は data/single_char_labels.csv、クラスは data/video_class_labels.csv に保存）';
   document.getElementById('labelHint').textContent = EXPCONF.kind === 'kana'
     ? '認識結果の「正認識」を押すと、そのモデルが認識した文字が正解になります（全モデルが間違えたときだけ、ここで正解を入れてください）'
-    : `正解の文字（かな）は3つの実験で共通です。かなから正解の${EXP === 'handshape' ? '手型' : '動き'}クラスを自動で決めます`;
+    : `動画を見て、文字（かな）を選ぶとそのクラスが正解になります。文字がわからないときは左のクラスのボタンでクラスを直接選べます。文字は3つの実験で共通です`;
   document.getElementById('csvLink').href = q('/api/single/export.csv');
   document.getElementById('reflectBtn').textContent = `📥 「${EXPCONF.short}」の表に反映（全フォルダ合計）`;
+  if (EXPCONF.kind === 'class') classDefs = await (await fetch(q('/api/single/classdefs'))).json();
   const d = await loadSettings();
   await relink();
   await Promise.all([loadVideos(), loadClasses()]);
