@@ -8,7 +8,7 @@
 - 記録した実験は後からすべて編集可能（SQLite保存）
 
 起動:  python app.py  →  http://127.0.0.1:5002
-単体文字動画の認識:  http://127.0.0.1:5002/single （singlechar.py）
+動画を見ながら実験:  http://127.0.0.1:5002/video/handshape ・ /video/motion ・ /video/unit （singlechar.py）
 """
 import json
 import sqlite3
@@ -24,7 +24,7 @@ DB_PATH = BASE_DIR / 'data' / 'experiments.db'
 
 app = Flask(__name__)
 app.config['JSON_AS_ASCII'] = False
-app.register_blueprint(singlechar_bp)   # 単体文字動画で実験5を行う画面（/single）
+app.register_blueprint(singlechar_bp)   # 動画を見ながら実験する画面（/video/<実験>）
 
 
 # ---------------------------------------------------------------- DB

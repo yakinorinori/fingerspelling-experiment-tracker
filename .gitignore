@@ -7,5 +7,5 @@ venv/
 # 単体文字動画の認識（マシンごとの設定・骨格のキャッシュ・書き出したCSV）
 data/single_char_settings.json
 data/single_char_landmarks/
-data/single_char_results.csv
+data/video_results_*.csv
 data/single_char_playback/
