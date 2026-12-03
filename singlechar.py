@@ -698,6 +698,7 @@ def summary(folder=None, exp='unit'):
     for m in models_of(exp):
         t = {j: 0 for j in JUDGES} | {'未判定': 0}
         conf, per_class, y_true, y_pred = {}, {}, [], []
+        per_kana, per_class_kana = {}, {}          # 文字ごと（均等化に使う）
         for v in videos:
             r = res.get(v, {}).get(m['key'])
             if r is None:
@@ -713,6 +714,11 @@ def summary(folder=None, exp='unit'):
                 pc[j] += 1
                 y_true.append(tgt)
                 y_pred.append(tgt if j == '正認識' else (r['predicted'] or '未検出') if j == '誤認識' else '未検出')
+                g = group_key(label, cl)
+                for d in (per_kana.setdefault(g, {'n': 0, 'ok': 0}),
+                          per_class_kana.setdefault(tgt, {}).setdefault(g, {'n': 0, 'ok': 0})):
+                    d['n'] += 1
+                    d['ok'] += j == '正認識'
             if j == '誤認識':
                 key = f"{class_name(m['key'], tgt) if tgt is not None else label}→{class_name(m['key'], r['predicted'])}"
                 conf[key] = conf.get(key, 0) + 1
@@ -721,13 +727,82 @@ def summary(folder=None, exp='unit'):
                 'rate': round(100 * t['正認識'] / n, 1) if n else None,
                 'confusions': sorted(conf.items(), key=lambda x: -x[1])[:10],
                 'per_class': [{'class': c, 'name': class_name(m['key'], c), **per_class[c],
-                               'rate': round(100 * per_class[c]['正認識'] / per_class[c]['サンプル数'], 1)}
-                              for c in sorted(per_class, key=lambda c: (len(c), c))]}
+                               'rate': round(100 * per_class[c]['正認識'] / per_class[c]['サンプル数'], 1),
+                               'balanced': balanced(per_class_kana.get(c, {}))}
+                              for c in sorted(per_class, key=lambda c: (len(c), c))],
+                'balanced': balanced(per_kana),
+                'per_kana': {k: per_kana[k] for k in sorted(per_kana, key=kana_order)}}
         if y_true:                                # 適合率・再現率・F1（クラスの平均。未検出は外れとして数える）
             cls = sorted(set(y_true), key=lambda c: (len(c), c))
             p, rc, f, _ = precision_recall_fscore_support(y_true, y_pred, labels=cls, average='macro', zero_division=0)
             item.update({'precision': round(100 * p, 1), 'recall': round(100 * rc, 1), 'f1': round(100 * f, 1)})
         out.append(item)
+    return out
+
+
+def group_key(label, cls_label):
+    """均等化の単位（文字）。文字が無くクラスだけで入れた正解は「クラスN」をひとまとまりにする"""
+    if label:
+        return label
+    return f'クラス{cls_label}' if cls_label not in ('', None) else None
+
+
+KANA_ORDER = KANA_BASIC + DAKUTEN + HANDAKUTEN + 'ー'
+
+
+def kana_order(k):
+    return (KANA_ORDER.index(k) if k in KANA_ORDER else len(KANA_ORDER), k)
+
+
+def balanced(groups):
+    """
+    文字ごとの本数を、いちばん少ない文字に合わせた（各文字 n_min 本ずつ）ときの認識率。
+    どの n_min 本を選ぶかで結果が変わるので、すべての選び方の平均（期待値）を出す。
+    これは「文字ごとの認識率の平均」と同じ値になる
+    """
+    gs = {k: v for k, v in groups.items() if v['n']}
+    if not gs:
+        return None
+    n_min = min(v['n'] for v in gs.values())
+    rate = sum(v['ok'] / v['n'] for v in gs.values()) / len(gs)
+    return {'rate': round(100 * rate, 1), 'n_min': n_min, 'kinds': len(gs), 'samples': n_min * len(gs),
+            'correct': round(rate * n_min * len(gs), 1),
+            'min_kana': [k for k, v in sorted(gs.items(), key=lambda x: kana_order(x[0])) if v['n'] == n_min]}
+
+
+def distribution(folder=None, exp='unit'):
+    """正解データの内訳（文字ごとの本数。手型・動作はクラスごとも）"""
+    labels = load_labels()
+    class_labels = load_class_labels(exp)
+    videos = list_videos(folder)
+    kana, unlabeled = {}, 0
+    for v in videos:
+        g = group_key(labels.get(v, ''), class_labels.get(v, ''))
+        if g is None:
+            unlabeled += 1
+        else:
+            kana[g] = kana.get(g, 0) + 1
+    out = {'videos': len(videos), 'labeled': len(videos) - unlabeled, 'unlabeled': unlabeled,
+           'kana': [{'kana': k, 'n': kana[k]} for k in sorted(kana, key=kana_order)]}
+    if kana:
+        n_min = min(kana.values())
+        out.update({'min': n_min, 'max': max(kana.values()),
+                    'min_kana': [k for k in sorted(kana, key=kana_order) if kana[k] == n_min]})
+    if EXPERIMENTS[exp]['kind'] == 'class':
+        mk = models_of(exp)[0]['key']
+        classes = {}
+        for v in videos:
+            label, cl = labels.get(v, ''), class_labels.get(v, '')
+            tgt = target_of(mk, label, None, cl)
+            if tgt is None:
+                continue
+            c = classes.setdefault(tgt, {'class': tgt, 'name': class_name(mk, tgt), 'n': 0, 'kana': {}})
+            c['n'] += 1
+            g = group_key(label, cl)
+            c['kana'][g] = c['kana'].get(g, 0) + 1
+        out['classes'] = [classes[c] for c in sorted(classes, key=lambda c: (len(c), c))]
+        out['not_target'] = sum(1 for v in videos if group_key(labels.get(v, ''), class_labels.get(v, ''))
+                                and target_of(mk, labels.get(v, ''), None, class_labels.get(v, '')) is None)
     return out
 
 
@@ -737,7 +812,8 @@ def folder_breakdown(exp='unit'):
     for name in folders():
         s = summary(name, exp)
         out.append({'folder': name, 'videos': len(list_videos(name)),
-                    'models': {r['key']: {'サンプル数': r['サンプル数'], '正認識': r['正認識'], 'rate': r['rate']} for r in s}})
+                    'models': {r['key']: {'サンプル数': r['サンプル数'], '正認識': r['正認識'], 'rate': r['rate'],
+                                          'balanced': r['balanced']['rate'] if r['balanced'] else None} for r in s}})
     return out
 
 
@@ -777,24 +853,31 @@ def reflect_to_experiment(exp='unit'):
         cols = json.loads(e['columns'])
         rows = json.loads(e['rows'])
         counts = ['サンプル数', '正認識', '誤認識', '未検出']
+        bal = lambda b: b['rate'] if b else None
         if exp == 'handshape':
             for pc in s[0]['per_class']:
-                write_rows(cols, rows, f"クラス{pc['class']}", {k: pc[k] for k in counts})
+                write_rows(cols, rows, f"クラス{pc['class']}", {**{k: pc[k] for k in counts},
+                                                               '認識率（文字均等）': bal(pc['balanced'])})
+            write_rows(cols, rows, '全体', {**{k: s[0][k] for k in counts}, '認識率（文字均等）': bal(s[0]['balanced'])})
         elif exp == 'motion':
             for item in s:
                 write_rows(cols, rows, item['name'], {
-                    'Accuracy': item['rate'], 'Precision': item.get('precision'), 'Recall': item.get('recall'),
+                    'Accuracy': item['rate'], 'Accuracy（文字均等）': bal(item['balanced']),
+                    'Precision': item.get('precision'), 'Recall': item.get('recall'),
                     'F1': item.get('f1'), **{k: item[k] for k in counts}})
         else:
             for item in s:
-                write_rows(cols, rows, item['name'], {k: item[k] for k in counts})
+                write_rows(cols, rows, item['name'], {**{k: item[k] for k in counts},
+                                                      '認識率（文字均等）': bal(item['balanced'])})
         note = (e['notes'] or '').rstrip()
         names = list(folders())
         labels = load_labels()
         n_lab = sum(1 for v in list_videos() if labels.get(v))
         stamp = (f"[動画で集計 {datetime.now().isoformat(timespec='minutes')}] "
                  f"フォルダ {len(names)} 個（{'、'.join(names)}）, 正解入力済み {n_lab} 本"
-                 + ('（Accuracy・Precision・Recall・F1 は %。Precision/Recall/F1 はクラスの平均）' if exp == 'motion' else ''))
+                 + ('（Accuracy・Precision・Recall・F1 は %。Precision/Recall/F1 はクラスの平均）' if exp == 'motion' else '')
+                 + ''.join(f" ／ {it['name']} 文字均等: 各文字 {it['balanced']['n_min']} 本 × {it['balanced']['kinds']} 文字"
+                           for it in s if it['balanced']))
         con.execute('UPDATE experiments SET columns=?, rows=?, status=?, notes=?, updated_at=? WHERE id=?',
                     (json.dumps(cols, ensure_ascii=False), json.dumps(rows, ensure_ascii=False),
                      '実施中' if e['status'] == '予定' else e['status'],
@@ -1085,6 +1168,11 @@ def api_override():
 @bp.route('/api/single/relink', methods=['POST'])
 def api_relink():
     return jsonify(relink_records())
+
+
+@bp.route('/api/single/distribution')
+def api_distribution():
+    return jsonify(distribution(request.args.get('folder') or None, req_exp()))
 
 
 @bp.route('/api/single/summary')

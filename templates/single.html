@@ -73,6 +73,11 @@
   th { background: #eef1f5; }
   td.l { text-align: left; }
   .conf { font-size: 11px; color: #667; margin-top: 4px; }
+  .kgrid { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; }
+  .kcell { border: 1px solid #dde; border-radius: 4px; padding: 1px 4px; font-size: 12px; min-width: 40px; text-align: center; background: #fafbfd; }
+  .kcell b { font-size: 13px; }
+  .kcell.min { border-color: #c0392b; background: #fdecea; }
+  .kcell .n { color: #556; }
   .act { padding: 6px 12px; border: 1px solid #4a7bd0; background: #4a7bd0; color: #fff; border-radius: 5px; cursor: pointer; font-size: 12px; }
   .act.secondary { background: #fff; color: #4a7bd0; }
   .act:disabled { opacity: .5; cursor: default; }
@@ -147,6 +152,9 @@
     <div class="section-title" style="margin-top:0">認識結果</div>
     <div id="results"><div class="hidden-res">動画を選ぶと認識します</div></div>
     <div class="msg" id="recMsg"></div>
+
+    <div class="section-title">正解データの内訳 <button class="act secondary" style="padding:1px 8px; font-size:11px" onclick="toggleDist()" id="distBtn">表示</button></div>
+    <div id="dist" style="display:none"></div>
 
     <div class="section-title">集計（モデルごと）</div>
     <div id="summary"></div>
@@ -409,13 +417,19 @@ async function batchRecognize() {
 
 /* ---------------- 集計 ---------------- */
 async function loadSummary() {
+  loadDist();
   const d = await (await fetch(q('/api/single/summary' + (folderSel ? '?folder=' + encodeURIComponent(folderSel) : '')))).json();
   const s = d.models;
   let html = `<div class="hint" style="margin:0 0 4px">範囲: <b>${folderSel ? esc(folderSel) : 'すべてのフォルダを合わせた結果'}</b></div>`;
-  html += '<table><tr><th class="l">モデル</th><th>サンプル数</th><th>正認識</th><th>誤認識</th><th>未検出</th><th>認識率</th><th>対象外</th><th>未判定</th></tr>';
+  const pct = x => x === null || x === undefined ? '－' : x + '%';
+  html += '<table><tr><th class="l">モデル</th><th>サンプル数</th><th>正認識</th><th>誤認識</th><th>未検出</th><th>認識率<br>（総数）</th><th>認識率<br>（文字均等）</th><th>対象外</th><th>未判定</th></tr>';
   s.forEach(r => html += `<tr><td class="l">${r.name}</td><td>${r['サンプル数']}</td><td>${r['正認識']}</td><td>${r['誤認識']}</td>
-    <td>${r['未検出']}</td><td><b>${r.rate === null ? '－' : r.rate + '%'}</b></td><td>${r['対象外']}</td><td>${r['未判定']}</td></tr>`);
+    <td>${r['未検出']}</td><td><b>${pct(r.rate)}</b></td><td><b>${pct(r.balanced && r.balanced.rate)}</b></td><td>${r['対象外']}</td><td>${r['未判定']}</td></tr>`);
   html += '</table>';
+  if (s.some(r => r.balanced)) html += `<div class="conf">文字均等：モデルごとに、正解がある文字のうちいちばん本数が少ない文字に合わせて、
+    どの文字も同じ本数で数えたときの認識率（どの動画を選ぶかの平均＝文字ごとの認識率の平均）。<br>` +
+    s.filter(r => r.balanced).map(r => `<b>${esc(r.name)}</b>: ${r.balanced.kinds} 文字 × ${r.balanced.n_min} 本（いちばん少ない: ${r.balanced.min_kana.map(esc).join('・')}）
+      = ${r.balanced.samples} 本中 正認識 約 ${r.balanced.correct}`).join('<br>') + '</div>';
   if (EXPCONF.kind === 'class') {
     if (s.some(r => r.precision !== undefined))
       html += '<div class="conf">' + s.filter(r => r.precision !== undefined).map(r =>
@@ -428,7 +442,7 @@ async function loadSummary() {
         const name = (s.flatMap(r => r.per_class).find(x => x.class === c) || {}).name || c;
         html += `<tr><td class="l">${esc(name)}</td>` + s.map(r => {
           const x = r.per_class.find(y => y.class === c);
-          return x ? `<td>${x.rate}%<br><span style="color:#889">${x['正認識']}/${x['サンプル数']}</span></td>` : '<td>－</td>';
+          return x ? `<td>${x.rate}%<br><span style="color:#889">${x['正認識']}/${x['サンプル数']}${x.balanced && x.balanced.kinds > 1 ? `<br>文字均等 ${x.balanced.rate}%` : ''}</span></td>` : '<td>－</td>';
         }).join('') + '</tr>';
       });
       html += '</table>';
@@ -440,11 +454,32 @@ async function loadSummary() {
     html += '<table><tr><th class="l">フォルダ</th><th>動画</th>' + MODELS.map(m => `<th>${esc(m.name)}</th>`).join('') + '</tr>';
     d.folders.forEach(f => html += `<tr><td class="l">${esc(f.folder)}</td><td>${f.videos}</td>` + MODELS.map(m => {
       const x = f.models[m.key];
-      return `<td>${x.rate === null ? '－' : x.rate + '%'}<br><span style="color:#889">${x['正認識']}/${x['サンプル数']}</span></td>`;
+      return `<td>${x.rate === null ? '－' : x.rate + '%'}<br><span style="color:#889">${x['正認識']}/${x['サンプル数']}${x.balanced !== null && x.balanced !== undefined ? '<br>均等 ' + x.balanced + '%' : ''}</span></td>`;
     }).join('') + '</tr>');
     html += '</table>';
   }
   document.getElementById('summary').innerHTML = html;
+}
+let distOpen = false;
+function toggleDist() { distOpen = !distOpen; document.getElementById('dist').style.display = distOpen ? '' : 'none';
+  document.getElementById('distBtn').textContent = distOpen ? '隠す' : '表示'; if (distOpen) loadDist(); }
+async function loadDist() {
+  if (!distOpen) return;
+  const d = await (await fetch(q('/api/single/distribution' + (folderSel ? '?folder=' + encodeURIComponent(folderSel) : '')))).json();
+  let html = `<div class="conf" style="margin-top:0">範囲: <b>${folderSel ? esc(folderSel) : 'すべてのフォルダ'}</b> ／ 動画 ${d.videos} 本（正解あり ${d.labeled} 本、未入力 ${d.unlabeled} 本）`;
+  if (d.kana.length) html += ` ／ ${d.kana.length} 文字、いちばん少ない ${d.min} 本（${d.min_kana.map(esc).join('・')}）、いちばん多い ${d.max} 本`;
+  html += '</div>';
+  const cell = k => `<div class="kcell ${k.n === d.min ? 'min' : ''}"><b>${esc(k.kana)}</b> <span class="n">${k.n}</span></div>`;
+  if (d.classes) {
+    html += '<table style="margin-top:4px"><tr><th class="l">正解クラス</th><th>本数</th><th class="l">文字ごとの本数</th></tr>' +
+      d.classes.map(c => `<tr><td class="l">${esc(c.name)}</td><td>${c.n}</td><td class="l"><div class="kgrid">${
+        Object.entries(c.kana).map(([k, n]) => cell({kana: k, n})).join('')}</div></td></tr>`).join('') + '</table>';
+    if (d.not_target) html += `<div class="conf">対象外（クラスの表に無い文字）: ${d.not_target} 本</div>`;
+  } else {
+    html += '<div class="kgrid">' + d.kana.map(cell).join('') + '</div>';
+  }
+  html += '<div class="conf">赤枠 = いちばん本数が少ない文字（文字均等の認識率は、この本数に合わせて計算します）</div>';
+  document.getElementById('dist').innerHTML = html;
 }
 async function reflect() {
   const res = await fetch(q('/api/single/reflect'), {method: 'POST'});
