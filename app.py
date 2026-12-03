@@ -123,6 +123,19 @@ SEED_EXPERIMENTS = [
         ],
     },
     {
+        'title': '指文字単語分割（新手法: 手がかりを組み合わせて学習）',
+        'category': '3. 単語分割',
+        'description': '確信度・体に対する手の位置（ガウス分布）・切り替わり・骨格を組み合わせ、'
+                       'フレームごとに 遷移/静止/動作 を出すモデル（fingerspelling-segmentation）による単語分割。',
+        'class_count': 3,
+        'columns': [
+            {'name': 'サンプル数', 'count': False},
+            {'name': '正認識', 'count': True},
+            {'name': '誤認識', 'count': True},
+        ],
+        'rows': [],
+    },
+    {
         'title': '指文字単体認識精度（静止/動作/統一モデル）',
         'category': '4. 単体認識',
         'description': '指文字1文字単位の認識精度。静止状態モデル・動作状態モデル・統一モデルを比較。',
