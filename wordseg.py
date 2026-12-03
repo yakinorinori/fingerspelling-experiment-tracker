@@ -15,6 +15,10 @@
            前後を2フレームずつ削って、10フレーム以上残った区間を1文字とする
            （hand_sign_boundary_classifier.pth と hand.pickle が必要。hand.pickle の場所は設定で指定する）
 
+  新手法: fingerspelling-segmentation（train.py --final で保存した models/seg_*.pt）
+           確信度・体に対する手の位置（ガウス分布）・切り替わり・骨格から、フレームごとに 遷移/静止/動作 を出す。
+           表示は3クラスと同じ色（0 静止 / 1 動作 / 2 遷移）にそろえる
+
 正解: 動画を見て単語（かな）を入れる（data/word_labels.csv）。文字数と区間の数が同じなら「正認識」と仮に判定し、
      1文字ずつに切れているかを目で確かめて、正認識／誤認識を手で決める。
 """
@@ -42,6 +46,9 @@ METHODS = [
     {'key': 'w2', 'name': '2クラス（文字区間/遷移区間）', 'short': '2クラス', 'setting': 'word2_model',
      'title': '指文字単語分割（2クラス: 文字区間/遷移区間)',
      'classes': {0: '文字区間', 2: '遷移区間'}},
+    {'key': 'ns', 'name': '新手法（手がかりを組み合わせて学習）', 'short': '新手法', 'setting': 'seg_model',
+     'title': '指文字単語分割（新手法: 手がかりを組み合わせて学習）',
+     'classes': {0: '静止', 1: '動作', 2: '遷移'}},
 ]
 METHOD_BY_KEY = {m['key']: m for m in METHODS}
 CATEGORY = '3. 単語分割'
@@ -304,6 +311,32 @@ def segment_w2(path, model_path, repo):
     return {'frames': n, 'fps': float(fps), 'labels': labels, 'scores': scores, 'segments': segs}
 
 
+NS_TO_W3 = {0: 2, 1: 0, 2: 1}       # fingerspelling-segmentation（0 遷移 / 1 静止 / 2 動作）→ 表示（0 静止 / 1 動作 / 2 遷移）
+
+
+def seg_api(repo):
+    """fingerspelling-segmentation の fsseg.api（パッケージなので名前はぶつからない）"""
+    import importlib
+    import sys
+    repo = str(Path(repo).expanduser().resolve())
+    key = ('seg_api', repo)
+    if key not in sc._cache:
+        if not (Path(repo) / 'fsseg' / 'api.py').is_file():
+            raise RuntimeError(f'fingerspelling-segmentation が見つかりません: {repo}（設定の「新手法のフォルダ」）')
+        if repo not in sys.path:
+            sys.path.insert(0, repo)
+        sc._cache[key] = importlib.import_module('fsseg.api')
+    return sc._cache[key]
+
+
+def segment_ns(path, model_path, repo):
+    """新手法：fingerspelling-segmentation の segment_video と同じ"""
+    r = seg_api(repo).segment_video(path, model_path)
+    probs = r['probs']
+    return {'frames': r['frames'], 'fps': r['fps'], 'labels': [NS_TO_W3[int(l)] for l in r['labels']],
+            'scores': [float(p[0]) for p in probs], 'segments': r['segments']}
+
+
 def get_results(video):
     with db() as con:
         rows = con.execute('SELECT * FROM word_results WHERE video=?', (video,)).fetchall()
@@ -326,7 +359,10 @@ def run_methods(video, force=False):
             continue
         try:
             with _lock:
-                r = (segment_w3 if m['key'] == 'w3' else segment_w2)(resolve_video(video), mp_, repo)
+                if m['key'] == 'ns':
+                    r = segment_ns(resolve_video(video), mp_, s['seg_repo'])
+                else:
+                    r = (segment_w3 if m['key'] == 'w3' else segment_w2)(resolve_video(video), mp_, repo)
         except Exception as e:
             msg = f'{type(e).__name__}: {e}'
             if 'size mismatch' in msg:
@@ -427,6 +463,14 @@ def reflect():
             if e is None:
                 cands = con.execute('SELECT * FROM experiments WHERE category=? ORDER BY id', (CATEGORY,)).fetchall()
                 e = next((x for x in cands if m['short'] in x['title']), None)
+            if e is None and item['key'] == 'ns':          # 前からある記録には無いので作る
+                now = datetime.now().isoformat(timespec='seconds')
+                con.execute('INSERT INTO experiments (title, category, description, status, class_count, columns, rows, '
+                            'notes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                            (m['title'], CATEGORY, '確信度・体に対する手の位置（ガウス分布）・切り替わり・骨格を組み合わせ、'
+                             'フレームごとに 遷移/静止/動作 を出すモデル（fingerspelling-segmentation）による単語分割。',
+                             '予定', 3, '[]', '[]', '', now, now))
+                e = con.execute('SELECT * FROM experiments WHERE title=?', (m['title'],)).fetchone()
             if e is None:
                 continue
             cols, rows = json.loads(e['columns']), json.loads(e['rows'])
