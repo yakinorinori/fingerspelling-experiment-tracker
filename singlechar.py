@@ -155,6 +155,8 @@ def default_settings():
           or char_repo.parent / 'fingerspelling-handshape' / '手型モデル')
     motion = (find_dir(['fingerspelling-motion', '動作モデル'], 'train_compare.py')
               or char_repo.parent / 'fingerspelling-motion')
+    wd = (find_dir(['Fingerspelling-word-division', 'fingerspelling-word-division', '単語分割'], 'eval_transformer.py')
+          or char_repo.parent / 'Fingerspelling-word-division')
     return {
         'video_dir': str(video_root / '単語分割' / '単体文字'),   # 古い設定（フォルダ1つ）。video_dirs に移す
         'video_dirs': [],                 # [{"name": "山口", "path": ".../単体文字"}, ...]  複数のフォルダをまとめて扱う
@@ -168,6 +170,11 @@ def default_settings():
         'motion_repo': str(motion),
         'motion_transformer_model': str(motion / 'results' / 'models' / 'transformer_base+A.pt'),
         'motion_cnn_model': str(motion / 'results' / 'models' / 'cnn_base+A.pt'),
+        # 3. 単語分割（wordseg.py）
+        'word_dirs': [],                  # 単語動画のフォルダ [{"name", "path"}]（空なら Video/単語分割/指文字単語実験）
+        'word_division_repo': str(wd),
+        'word3_model': str(wd / 'best_model.pth'),
+        'word2_model': str(wd / 'hand_sign_boundary_classifier.pth'),
         'flip': False,
         'show_result': 'after_play',     # after_play: 1回再生し終わってから結果を出す / immediately
     }
@@ -197,6 +204,9 @@ def load_settings():
     s.update(saved)
     if not s.get('video_dirs'):
         s['video_dirs'] = [{'name': unique_name(s['video_dir'], set()), 'path': s['video_dir']}]
+    if not s.get('word_dirs'):
+        wdir = Path(s['video_dir']).expanduser().parent / '指文字単語実験'
+        s['word_dirs'] = [{'name': unique_name(wdir, set()), 'path': str(wdir)}]
     if saved.get('key_version') != 2:
         migrate_keys(s)
     return s
@@ -229,9 +239,11 @@ def save_settings(new):
     for k in default_settings():
         if k in new:
             s[k] = new[k]
-    if 'video_dirs' in new:                     # 呼び名を整える（空なら自動、重複しないように）
+    for key in ('video_dirs', 'word_dirs'):     # 呼び名を整える（空なら自動、重複しないように）
+        if key not in new:
+            continue
         used, dirs = set(), []
-        for d in new['video_dirs']:
+        for d in new[key]:
             path = str(d.get('path', '')).strip()
             if not path:
                 continue
@@ -240,7 +252,7 @@ def save_settings(new):
                 name = unique_name(path, used)
             used.add(name)
             dirs.append({'name': name, 'path': path})
-        s['video_dirs'] = dirs
+        s[key] = dirs
     s['key_version'] = 2
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     SETTINGS_PATH.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -249,14 +261,15 @@ def save_settings(new):
     return s
 
 
-DIR_SETTINGS = ['character_repo', 'handshape_dir', 'motion_repo']
-FILE_SETTINGS = ['static_model', 'dynamic_model', 'unified_model', 'handshape_model', 'handshape_scaler',
+DIR_SETTINGS = ['character_repo', 'handshape_dir', 'motion_repo', 'word_division_repo']
+FILE_SETTINGS = ['static_model', 'dynamic_model', 'unified_model', 'handshape_model', 'handshape_scaler', 'word3_model', 'word2_model',
                  'motion_transformer_model', 'motion_cnn_model']
 
 
 def check_settings(s):
     """設定したパスが存在するか（画面に表示する）"""
-    out = {'video_dirs': [Path(d['path']).expanduser().is_dir() for d in s['video_dirs']]}
+    out = {'video_dirs': [Path(d['path']).expanduser().is_dir() for d in s['video_dirs']],
+           'word_dirs': [Path(d['path']).expanduser().is_dir() for d in s['word_dirs']]}
     out['video_dir'] = any(out['video_dirs'])
     for k in DIR_SETTINGS:
         out[k] = Path(s[k]).expanduser().is_dir()
