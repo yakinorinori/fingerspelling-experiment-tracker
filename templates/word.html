@@ -505,8 +505,9 @@ let editDirs = [], lastSettings = null;
 async function openSettings(keep) {
   const d = await (await fetch('/api/single/settings')).json(); lastSettings = d.settings;
   if (!keep) editDirs = d.settings.word_dirs.map(x => ({...x}));
-  const fields = [['word_division_repo', 'Fingerspelling-word-division のフォルダ（分割のコード。2クラスは ../hand.pickle も使う）'],
-                  ['word3_model', '3クラスのモデル（best_model.pth）'], ['word2_model', '2クラスのモデル（hand_sign_boundary_classifier.pth）']];
+  const fields = [['word_division_repo', 'Fingerspelling-word-division のフォルダ（分割のコード）'],
+                  ['word3_model', '3クラスのモデル（best_model.pth）'], ['word2_model', '2クラスのモデル（hand_sign_boundary_classifier.pth）'],
+                  ['word2_svm', '2クラスが使う手型SVM（hand.pickle。元のコードが作業フォルダの1つ上から読むもの）']];
   document.getElementById('settingsForm').innerHTML = `
     <div class="field"><label>単語動画のフォルダ（複数可。サブフォルダも含む。*_labeled.mp4 は除く）</label>
     ${editDirs.map((x, i) => `<div style="display:flex; gap:6px; margin-bottom:5px; align-items:center">
@@ -522,7 +523,7 @@ async function openSettings(keep) {
 function closeSettings() { document.getElementById('settingsModal').classList.remove('show'); }
 async function saveSettings() {
   const body = {word_dirs: editDirs};
-  ['word_division_repo', 'word3_model', 'word2_model'].forEach(k => body[k] = document.getElementById('s_' + k).value.trim());
+  ['word_division_repo', 'word3_model', 'word2_model', 'word2_svm'].forEach(k => body[k] = document.getElementById('s_' + k).value.trim());
   await fetch('/api/single/settings', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   await openSettings(); await loadVideos(); loadSummary();
 }

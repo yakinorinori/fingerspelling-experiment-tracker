@@ -145,6 +145,14 @@ def find_dir(names, marker):
     return None
 
 
+def find_file(cands):
+    """候補のうち最初に見つかったファイル（無ければ最初の候補）"""
+    for c in cands:
+        if Path(c).is_file():
+            return c
+    return cands[0]
+
+
 def default_settings():
     char_repo = find_character_repo()
     models = char_repo / 'results' / 'models'
@@ -175,6 +183,9 @@ def default_settings():
         'word_division_repo': str(wd),
         'word3_model': str(wd / 'best_model.pth'),
         'word2_model': str(wd / 'hand_sign_boundary_classifier.pth'),
+        'word2_svm': str(find_file([wd.parent / 'hand.pickle', wd / 'hand.pickle',
+                                    char_repo.parent / 'fingerspelling-svm' / 'SVM学習' / 'hand.pickle',
+                                    char_repo.parent / 'fingerspelling-svm' / 'hand.pickle'])),
         'flip': False,
         'show_result': 'after_play',     # after_play: 1回再生し終わってから結果を出す / immediately
     }
@@ -262,7 +273,7 @@ def save_settings(new):
 
 
 DIR_SETTINGS = ['character_repo', 'handshape_dir', 'motion_repo', 'word_division_repo']
-FILE_SETTINGS = ['static_model', 'dynamic_model', 'unified_model', 'handshape_model', 'handshape_scaler', 'word3_model', 'word2_model',
+FILE_SETTINGS = ['static_model', 'dynamic_model', 'unified_model', 'handshape_model', 'handshape_scaler', 'word3_model', 'word2_model', 'word2_svm',
                  'motion_transformer_model', 'motion_cnn_model']
 
 
