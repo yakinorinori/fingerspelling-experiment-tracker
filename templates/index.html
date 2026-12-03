@@ -87,14 +87,18 @@ let listCache = [];
 let videoExps = {};   // 動画で行える実験（/api/single/experiments）
 
 function videoExpFor(e) {
-  return Object.values(videoExps).find(x => x.title === e.title) ||
-         Object.values(videoExps).find(x => x.category === e.category);
+  if (e.category === '3. 単語分割' || (e.title || '').startsWith('指文字単語分割')) return {key: '', href: '/word'};
+  const x = Object.values(videoExps).find(x => x.title === e.title) ||
+            Object.values(videoExps).find(x => x.category === e.category);
+  return x ? {...x, href: '/video/' + x.key} : null;
 }
 async function loadVideoExps() {
   try { videoExps = await (await fetch('/api/single/experiments')).json(); } catch (err) { videoExps = {}; }
   document.getElementById('videoLinks').innerHTML = Object.values(videoExps)
     .sort((a, b) => a.name.localeCompare(b.name))
-    .map(x => `<a class="newbtn linkbtn" href="/video/${x.key}">${esc(x.name)}</a>`).join('');
+    .concat([{name: '3. 単語分割（3クラス・2クラス）', key: '', href: '/word'}])
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map(x => `<a class="newbtn linkbtn" href="${x.href || '/video/' + x.key}">${esc(x.name)}</a>`).join('');
 }
 
 /* ---------------- 一覧 ---------------- */
@@ -136,7 +140,7 @@ function render() {
   const main = document.getElementById('main');
   main.innerHTML = `
     <h2><input id="f_title" value="${esc(e.title)}" onchange="mark()"></h2>
-    ${videoExpFor(e) ? `<a class="videobtn" href="/video/${videoExpFor(e).key}">🎬 この実験を動画を見ながら行う</a>` : ''}
+    ${videoExpFor(e) ? `<a class="videobtn" href="${videoExpFor(e).href}">🎬 この実験を動画を見ながら行う</a>` : ''}
     <div class="meta-grid">
       <div class="field"><label>カテゴリ</label><input type="text" id="f_category" value="${esc(e.category)}" onchange="mark()"></div>
       <div class="field"><label>状態</label>

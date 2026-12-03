@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>🎬 3. 単語分割を動画で評価 - 指文字認識研究</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; background: #f4f6f8; color: #222; }
+  .layout { display: flex; height: 100vh; }
+  a { color: #4a7bd0; }
+  .sidebar { width: 280px; min-width: 280px; background: #fff; border-right: 1px solid #ddd; display: flex; flex-direction: column; }
+  .sidebar .head { padding: 14px 14px 8px; border-bottom: 1px solid #eee; }
+  .sidebar h1 { font-size: 16px; margin-bottom: 6px; }
+  .back { font-size: 12px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+  .filters button { font-size: 11px; padding: 2px 8px; border: 1px solid #bbb; background: #fff; border-radius: 10px; cursor: pointer; }
+  .filters button.on { background: #4a7bd0; border-color: #4a7bd0; color: #fff; }
+  .counts { font-size: 11px; color: #667; margin-top: 6px; }
+  #videoList { flex: 1; overflow-y: auto; padding: 6px 8px; }
+  .vitem { padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 12px; margin-bottom: 2px; border: 1px solid transparent; }
+  .vitem:hover { background: #eef3fb; }
+  .vitem.active { background: #e3edfb; border-color: #4a7bd0; }
+  .vitem .name { word-break: break-all; }
+  .vitem .marks { margin-top: 3px; display: flex; gap: 3px; align-items: center; flex-wrap: wrap; }
+  .wordlbl { font-weight: bold; font-size: 13px; margin-right: 3px; }
+  .dot { display: inline-block; font-size: 10px; padding: 0 5px; border-radius: 7px; background: #eee; color: #888; }
+  .j-正認識 { background: #d4edda; color: #1b6e2e; }
+  .j-誤認識 { background: #f8d7da; color: #a12a35; }
+  .j-未検出 { background: #e2e3e5; color: #383d41; }
+  .sidebar .foot { padding: 10px; border-top: 1px solid #eee; display: flex; flex-direction: column; gap: 6px; }
+
+  .center { flex: 1; overflow-y: auto; padding: 16px 20px; min-width: 520px; }
+  .vtitle { font-size: 14px; font-weight: bold; margin-bottom: 8px; word-break: break-all; }
+  .player { background: #111; border-radius: 8px; overflow: hidden; position: relative; }
+  .player video { width: 100%; max-height: 46vh; display: block; background: #111; }
+  .overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff;
+             background: rgba(0,0,0,.6); font-size: 15px; text-align: center; padding: 20px; }
+  .controls { display: flex; gap: 6px; align-items: center; margin: 8px 0; flex-wrap: wrap; font-size: 12px; }
+  .controls label { display: flex; align-items: center; gap: 4px; }
+  .frameinfo { font-family: Menlo, monospace; font-size: 13px; background: #fff; border: 1px solid #ccd; border-radius: 5px; padding: 4px 8px; min-width: 230px; }
+  .tlwrap { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 6px 8px; }
+  .tlscroll { overflow-x: auto; position: relative; }
+  .track { display: flex; align-items: stretch; }
+  .tracklabel { width: 92px; min-width: 92px; font-size: 11px; color: #445; display: flex; align-items: center; padding-right: 6px; }
+  .tracks { position: relative; }
+  canvas.tl { display: block; cursor: pointer; }
+  .legend { font-size: 11px; color: #556; margin-top: 6px; display: flex; gap: 12px; flex-wrap: wrap; }
+  .sw { display: inline-block; width: 12px; height: 10px; border-radius: 2px; vertical-align: middle; margin-right: 3px; }
+  .seglist { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+  .seglist button { font-size: 11px; padding: 2px 7px; border: 1px solid #c99; background: #fff; border-radius: 10px; cursor: pointer; }
+  .seglist button:hover { background: #fdecea; }
+  .section-title { font-size: 13px; font-weight: bold; margin: 12px 0 6px; color: #334; }
+  .hint { font-size: 11px; color: #889; margin-top: 6px; }
+
+  .right { width: 400px; min-width: 400px; background: #fff; border-left: 1px solid #ddd; overflow-y: auto; padding: 16px; }
+  .mcard { border: 1px solid #ddd; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+  .mcard h3 { font-size: 13px; display: flex; justify-content: space-between; align-items: center; }
+  .big { font-size: 22px; font-weight: bold; margin: 4px 0; }
+  .judgebtns { display: flex; gap: 4px; margin-top: 8px; flex-wrap: wrap; }
+  .judgebtns button { font-size: 11px; padding: 3px 8px; border: 1px solid #bbb; background: #fff; border-radius: 10px; cursor: pointer; }
+  .judgebtns button.on { border-width: 2px; font-weight: bold; }
+  .judgebtns button.auto { border-style: dashed; }
+  .wordrow { display: flex; gap: 6px; align-items: center; }
+  .wordrow input { flex: 1; padding: 6px 8px; border: 1px solid #ccc; border-radius: 5px; font-size: 16px; }
+  table { border-collapse: collapse; font-size: 12px; width: 100%; }
+  th, td { border: 1px solid #ddd; padding: 4px 6px; text-align: right; }
+  th { background: #eef1f5; }
+  td.l { text-align: left; }
+  .act { padding: 6px 12px; border: 1px solid #4a7bd0; background: #4a7bd0; color: #fff; border-radius: 5px; cursor: pointer; font-size: 12px; text-decoration: none; display: inline-block; }
+  .act.secondary { background: #fff; color: #4a7bd0; }
+  .act.small { padding: 3px 8px; }
+  .act:disabled { opacity: .5; cursor: default; }
+  .msg { font-size: 12px; margin-top: 6px; min-height: 16px; white-space: pre-wrap; }
+  .msg.err { color: #c0392b; } .msg.ok { color: #1b6e2e; }
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: none; align-items: center; justify-content: center; }
+  .modal.show { display: flex; }
+  .modal .box { background: #fff; border-radius: 10px; padding: 18px 20px; width: 760px; max-width: 95vw; }
+  .field { margin-bottom: 9px; }
+  .field label { display: block; font-size: 11px; color: #667; margin-bottom: 3px; }
+  .field input[type=text] { width: 100%; padding: 6px 8px; border: 1px solid #ccc; border-radius: 5px; font-size: 12px; }
+  .ok-mark { font-size: 11px; margin-left: 6px; } .ok-mark.y { color: #1b6e2e; } .ok-mark.n { color: #c0392b; }
+</style>
+</head>
+<body>
+<div class="layout">
+  <div class="sidebar">
+    <div class="head">
+      <h1>🎬 3. 単語分割を動画で評価</h1>
+      <a class="back" href="/">← 実験記録に戻る</a>
+      <select id="folderSel" onchange="folderSel=this.value; renderList(); loadSummary()" style="margin-top:8px; width:100%; padding:4px; font-size:12px"></select>
+      <div class="filters" id="filters"></div>
+      <div class="counts" id="counts"></div>
+    </div>
+    <div id="videoList"></div>
+    <div class="foot">
+      <button class="act secondary" id="batchBtn" onclick="batchRun()">まだ分割していない動画をまとめて分割（選んだフォルダ）</button>
+      <button class="act secondary" onclick="openSettings()">⚙ 設定（フォルダ・モデル）</button>
+      <div class="msg" id="batchMsg"></div>
+    </div>
+  </div>
+
+  <div class="center">
+    <div class="vtitle" id="vtitle">左の一覧から単語動画を選んでください</div>
+    <div class="player">
+      <video id="player" playsinline muted preload="auto"></video>
+      <div class="overlay" id="overlay" style="display:none"></div>
+    </div>
+    <div class="controls">
+      <button class="act" id="playBtn" onclick="togglePlay()">▶ 再生 (Space)</button>
+      <button class="act secondary small" onclick="step(-1)" title="1フレーム戻る（←）">◀ 1フレーム</button>
+      <button class="act secondary small" onclick="step(1)" title="1フレーム進む（→）">1フレーム ▶</button>
+      <button class="act secondary small" onclick="jumpCut(-1)" title="前の切れ目（,）">⏮ 前の切れ目</button>
+      <button class="act secondary small" onclick="jumpCut(1)" title="次の切れ目（.）">次の切れ目 ⏭</button>
+      <span class="frameinfo" id="frameInfo">フレーム － / －</span>
+    </div>
+    <div class="controls">
+      <label>切れ目で止める
+        <select id="stopAt" onchange="buildCuts(); draw()">
+          <option value="both">3クラス・2クラス両方</option>
+          <option value="w3">3クラスだけ</option>
+          <option value="w2">2クラスだけ</option>
+          <option value="none">止めない</option>
+        </select></label>
+      <label>速さ
+        <select id="speed" onchange="player.playbackRate=parseFloat(this.value)">
+          <option value="0.1">0.1倍</option><option value="0.25">0.25倍</option><option value="0.5">0.5倍</option>
+          <option value="1" selected>1倍</option>
+        </select></label>
+      <label>拡大
+        <input type="range" id="zoom" min="1" max="12" step="1" value="1" oninput="layout(); draw()"></label>
+      <button class="act secondary small" onclick="seekFrame(0); player.pause()">先頭へ</button>
+    </div>
+
+    <div class="tlwrap">
+      <div class="tlscroll" id="tlscroll">
+        <div class="track"><div class="tracklabel">再生バー</div><canvas class="tl" id="tl_bar" height="26"></canvas></div>
+        <div class="track"><div class="tracklabel">3クラス<br>静止/動作/遷移</div><canvas class="tl" id="tl_w3" height="46"></canvas></div>
+        <div class="track"><div class="tracklabel">2クラス<br>文字/遷移・スコア</div><canvas class="tl" id="tl_w2" height="58"></canvas></div>
+      </div>
+      <div class="legend">
+        <span><span class="sw" style="background:#4a90d9"></span>静止</span>
+        <span><span class="sw" style="background:#f0a030"></span>動作</span>
+        <span><span class="sw" style="background:#5cb85c"></span>文字区間（2クラス）</span>
+        <span><span class="sw" style="background:#dde1e7"></span>遷移</span>
+        <span><span class="sw" style="background:#e02020; width:3px"></span>切れ目（文字の始まり・終わり）</span>
+        <span><span class="sw" style="background:#222; width:2px"></span>今のフレーム</span>
+        <span>2クラスの線: 遷移らしさのスコア（点線 = 0.46）</span>
+      </div>
+    </div>
+    <div class="section-title">切り出された文字（押すとその区間だけ再生）</div>
+    <div id="segLists"></div>
+    <div class="hint">キー操作: Space=再生/停止 ／ ← →=1フレーム ／ , .=前・次の切れ目 ／ [ ]=前・次の動画 ／ タイムラインをクリック・ドラッグでそのフレームへ</div>
+  </div>
+
+  <div class="right">
+    <div class="section-title" style="margin-top:0">正解の単語</div>
+    <div class="wordrow">
+      <input type="text" id="wordInput" placeholder="例: あいち（Enterで保存）" onkeydown="if(event.key==='Enter'){saveWord(this.value)}">
+      <button class="act small" onclick="saveWord(document.getElementById('wordInput').value)">保存</button>
+    </div>
+    <div class="hint">単語を入れると、文字数と区間の数が同じなら「正認識」と仮に判定します。1文字ずつに切れているかを動画で確かめて、判定を手で決めてください。</div>
+
+    <div class="section-title">分割の結果</div>
+    <div id="results"><div class="hint">動画を選ぶと分割します</div></div>
+    <div class="msg" id="runMsg"></div>
+
+    <div class="section-title">集計</div>
+    <div id="summary"></div>
+    <div style="display:flex; gap:6px; margin-top:8px; flex-wrap:wrap">
+      <button class="act" onclick="reflect()">📥 「3. 単語分割」の表に反映（全フォルダ合計）</button>
+      <a class="act secondary" href="/api/word/export.csv">📄 動画ごとの結果をCSVで保存</a>
+    </div>
+    <div class="msg" id="sumMsg"></div>
+    <div class="hint">正認識 = 単語を1文字ずつの区間に切り出せた動画。サンプル数 = 正認識 + 誤認識 + 未検出（文字区間が1つも無い）。</div>
+  </div>
+</div>
+
+<div class="modal" id="settingsModal"><div class="box">
+  <h2 style="font-size:15px; margin-bottom:10px">⚙ 設定</h2>
+  <div id="settingsForm"></div>
+  <div style="display:flex; gap:8px; margin-top:10px; justify-content:flex-end">
+    <button class="act secondary" onclick="closeSettings()">閉じる</button>
+    <button class="act" onclick="saveSettings()">保存</button>
+  </div>
+</div></div>
+
+<script>
+const COLORS = {w3: {0: '#4a90d9', 1: '#f0a030', 2: '#dde1e7'}, w2: {0: '#5cb85c', 2: '#dde1e7'}};
+const FILTERS = {
+  all: ['すべて', v => true],
+  noword: ['単語未入力', v => !v.word],
+  unrun: ['未分割', v => !v.recognized],
+  wrong: ['誤認識あり', v => Object.values(v.done).includes('誤認識')],
+};
+let METHODS = [], videos = [], filter = 'all', folderSel = '', cur = null, info = null;
+let fps = 30, nFrames = 0, curFrame = 0, lastFrame = -1, cuts = [], segEnd = null, dragging = false;
+const player = document.getElementById('player');
+
+/* ---------------- 一覧 ---------------- */
+async function loadVideos() {
+  videos = await (await fetch('/api/word/videos')).json();
+  const names = [...new Set(videos.map(v => v.folder))];
+  document.getElementById('folderSel').innerHTML = `<option value="">すべてのフォルダ（${videos.length} 本）</option>` +
+    names.map(n => `<option value="${esc(n)}" ${n === folderSel ? 'selected' : ''}>${esc(n)}（${videos.filter(v => v.folder === n).length} 本）</option>`).join('');
+  renderList();
+}
+const inFolder = v => !folderSel || v.folder === folderSel;
+const visible = () => videos.filter(v => inFolder(v) && FILTERS[filter][1](v));
+function renderList() {
+  document.getElementById('filters').innerHTML = Object.entries(FILTERS).map(([k, [n, f]]) =>
+    `<button class="${k === filter ? 'on' : ''}" onclick="filter='${k}'; renderList()">${n} ${videos.filter(v => inFolder(v) && f(v)).length}</button>`).join('');
+  const inF = videos.filter(inFolder);
+  document.getElementById('counts').textContent = videos.length ? `動画 ${inF.length} 本 ／ 単語入力済み ${inF.filter(v => v.word).length} 本`
+    : '単語動画が見つかりません。⚙設定で単語動画のフォルダを確認してください';
+  document.getElementById('videoList').innerHTML = visible().map(v => `
+    <div class="vitem ${v.video === cur ? 'active' : ''}" onclick="openVideo('${encodeURIComponent(v.video)}')">
+      <div class="name">${esc(v.video)}</div>
+      <div class="marks"><span class="wordlbl">${esc(v.word) || '<span style="color:#bbb">？</span>'}</span>
+        ${METHODS.map(m => v.segs[m.key] === null || v.segs[m.key] === undefined ? '' :
+          `<span class="dot ${v.done[m.key] ? 'j-' + v.done[m.key] : ''}" title="${m.name}">${m.short}: ${v.segs[m.key]}区間${v.done[m.key] ? ' ' + v.done[m.key] : ''}</span>`).join('')}
+      </div></div>`).join('');
+}
+function goVideo(step) {
+  const list = visible(); if (!list.length) return;
+  let i = list.findIndex(v => v.video === cur);
+  i = i < 0 ? 0 : Math.min(Math.max(i + step, 0), list.length - 1);
+  openVideo(encodeURIComponent(list[i].video));
+}
+
+/* ---------------- 動画を開く ---------------- */
+async function openVideo(enc) {
+  const video = decodeURIComponent(enc);
+  cur = video; info = null; segEnd = null;
+  document.getElementById('vtitle').textContent = video;
+  document.getElementById('runMsg').textContent = '';
+  player.pause(); player.removeAttribute('src');
+  showOverlay('分割しています…（初回は MediaPipe とモデルを動かすので時間がかかります）');
+  renderList(); renderResults(); draw();
+  let d = await (await fetch('/api/word/info?path=' + enc)).json();
+  if (METHODS.some(m => !d.methods[m.key])) {
+    const res = await fetch('/api/word/run', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({video})});
+    d = await res.json();
+    if (d.errors && Object.keys(d.errors).length)
+      showMsg('runMsg', Object.entries(d.errors).map(([k, e]) => `${METHODS.find(m => m.key === k).short}: ${e}`).join('\n'), true);
+  }
+  if (cur !== video) return;
+  info = d;
+  const any = METHODS.map(m => info.methods[m.key]).find(Boolean);
+  fps = any ? any.fps || 30 : 30;
+  nFrames = any ? any.frames : 0;
+  document.getElementById('wordInput').value = info.word || '';
+  buildCuts(); layout();
+  player.src = '/api/word/video?path=' + enc;
+  player.playbackRate = parseFloat(document.getElementById('speed').value);
+  hideOverlay();
+  player.addEventListener('loadedmetadata', () => { if (!nFrames) nFrames = Math.round(player.duration * fps); layout(); seekFrame(0); }, {once: true});
+  renderResults(); updateListItem();
+}
+function showOverlay(t) { const o = document.getElementById('overlay'); o.innerHTML = t; o.style.display = 'flex'; }
+function hideOverlay() { document.getElementById('overlay').style.display = 'none'; }
+
+/* ---------------- フレーム単位の操作 ---------------- */
+const frameOf = t => Math.min(Math.max(Math.floor(t * fps + 1e-4), 0), Math.max(nFrames - 1, 0));
+function seekFrame(f) {
+  f = Math.min(Math.max(Math.round(f), 0), Math.max(nFrames - 1, 0));
+  player.currentTime = (f + 0.5) / fps;      // フレームの真ん中の時刻にすると、そのフレームが表示される
+  setFrame(f);
+}
+function step(d) { player.pause(); segEnd = null; seekFrame(curFrame + d); }
+function togglePlay() {
+  if (!player.src) return;
+  if (player.paused) { if (curFrame >= nFrames - 1) seekFrame(0); lastFrame = curFrame; player.play(); }
+  else player.pause();
+}
+player.addEventListener('play', () => document.getElementById('playBtn').textContent = '⏸ 停止 (Space)');
+player.addEventListener('pause', () => { document.getElementById('playBtn').textContent = '▶ 再生 (Space)'; setFrame(frameOf(player.currentTime)); });
+player.addEventListener('seeked', () => { if (player.paused) setFrame(frameOf(player.currentTime)); });
+
+// 再生中は1フレームごとに呼ばれる（Safari・Chrome）。無いブラウザでは timeupdate で代わりに
+function onFrame(now, meta) {
+  if (!player.paused) {
+    const f = frameOf(meta ? meta.mediaTime : player.currentTime);
+    // 切れ目を通り過ぎたら、その切れ目で止める
+    const hit = cuts.find(c => lastFrame < c.frame && f >= c.frame);
+    if (hit) { player.pause(); seekFrame(hit.frame); lastFrame = hit.frame; }
+    else if (segEnd !== null && f >= segEnd) { player.pause(); seekFrame(segEnd - 1); segEnd = null; }
+    else { setFrame(f); lastFrame = f; }
+  }
+  if ('requestVideoFrameCallback' in player) player.requestVideoFrameCallback(onFrame);
+}
+if ('requestVideoFrameCallback' in player) player.requestVideoFrameCallback(onFrame);
+else player.addEventListener('timeupdate', () => onFrame(0, null));
+
+function setFrame(f) {
+  curFrame = f;
+  document.getElementById('frameInfo').textContent =
+    `フレーム ${f} / ${Math.max(nFrames - 1, 0)}（${(f / fps).toFixed(2)} 秒）` + segAt(f);
+  draw();
+  // 拡大しているときは、今のフレームが見えるようにスクロール
+  const sc = document.getElementById('tlscroll'), x = 92 + xOf(f);
+  if (x < sc.scrollLeft + 100 || x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = x - sc.clientWidth / 2;
+}
+function segAt(f) {
+  if (!info) return '';
+  return METHODS.map(m => {
+    const r = info.methods[m.key]; if (!r) return '';
+    const i = r.segments.findIndex(([a, b]) => f >= a && f < b);
+    return ` ／ ${m.short}: ${i >= 0 ? (i + 1) + '文字目' : '遷移'}`;
+  }).join('');
+}
+
+/* ---------------- 切れ目 ---------------- */
+function buildCuts() {
+  const which = document.getElementById('stopAt').value;
+  const set = new Map();
+  if (info) METHODS.forEach(m => {
+    const r = info.methods[m.key];
+    if (!r || (which !== 'both' && which !== m.key)) return;
+    r.segments.forEach(([a, b], i) => {
+      set.set(a, (set.get(a) || []).concat(`${m.short} ${i + 1}文字目の始まり`));
+      set.set(b, (set.get(b) || []).concat(`${m.short} ${i + 1}文字目の終わり`));
+    });
+  });
+  cuts = [...set.entries()].filter(([f]) => f > 0 && f < nFrames).sort((a, b) => a[0] - b[0]).map(([frame, what]) => ({frame, what}));
+}
+function jumpCut(d) {
+  player.pause(); segEnd = null;
+  const all = [];
+  if (info) METHODS.forEach(m => { const r = info.methods[m.key]; if (r) r.segments.forEach(([a, b]) => all.push(a, b)); });
+  const fs = [...new Set(all)].filter(f => f < nFrames).sort((a, b) => a - b);
+  const t = d > 0 ? fs.find(f => f > curFrame) : [...fs].reverse().find(f => f < curFrame);
+  if (t !== undefined) seekFrame(t);
+}
+function playSeg(key, i) {
+  const [a, b] = info.methods[key].segments[i];
+  segEnd = b; lastFrame = a; seekFrame(a);
+  const saved = cuts; cuts = [];                 // 区間の再生中は切れ目で止めない
+  player.play();
+  const restore = () => { cuts = saved; player.removeEventListener('pause', restore); };
+  player.addEventListener('pause', restore);
+}
+
+/* ---------------- タイムライン ---------------- */
+const canvases = ['tl_bar', 'tl_w3', 'tl_w2'].map(id => document.getElementById(id));
+function tlWidth() {
+  const avail = document.getElementById('tlscroll').clientWidth - 96;
+  const z = parseInt(document.getElementById('zoom').value);
+  return Math.max(avail, Math.round(nFrames * z * (z > 1 ? 3 : 0)), 100);
+}
+function layout() {
+  const w = tlWidth(), dpr = window.devicePixelRatio || 1;
+  canvases.forEach(c => { c.style.width = w + 'px'; c.width = w * dpr; c.height = parseInt(c.getAttribute('height')) * dpr;
+    c.style.height = c.getAttribute('height') + 'px'; c.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0); });
+  draw();
+}
+// フレーム f の左端の x（フレーム f は [xOf(f), xOf(f+1)) に描く）
+const xOf = f => nFrames ? f / nFrames * parseFloat(canvases[0].style.width || 100) : 0;
+function draw() {
+  const W = parseFloat(canvases[0].style.width || 100);
+  canvases.forEach(c => c.getContext('2d').clearRect(0, 0, W, c.height));
+  if (!nFrames) return;
+  // 再生バー
+  let g = canvases[0].getContext('2d');
+  g.fillStyle = '#eef1f5'; g.fillRect(0, 6, W, 14);
+  g.fillStyle = '#9db6e3'; g.fillRect(0, 6, xOf(curFrame + 1), 14);
+  const tick = nFrames > 300 ? 50 : nFrames > 120 ? 10 : 5;
+  g.fillStyle = '#889'; g.font = '9px sans-serif';
+  for (let f = 0; f < nFrames; f += tick) { g.fillRect(xOf(f), 20, 1, 4); if (f % (tick * 2) === 0) g.fillText(f, xOf(f) + 2, 5 + 0); }
+  // 各方法
+  METHODS.forEach((m, mi) => {
+    const c = canvases[mi + 1], gg = c.getContext('2d'), H = parseInt(c.getAttribute('height'));
+    const r = info && info.methods[m.key];
+    if (!r) { gg.fillStyle = '#889'; gg.font = '11px sans-serif'; gg.fillText('まだ分割していないか、分割できませんでした', 6, H / 2); return; }
+    const bandH = m.key === 'w2' ? 22 : 30;
+    // ラベルの色（同じラベルが続く所はまとめて描く）
+    let s = 0;
+    for (let f = 1; f <= r.labels.length; f++) {
+      if (f === r.labels.length || r.labels[f] !== r.labels[s]) {
+        gg.fillStyle = COLORS[m.key][r.labels[s]] || '#ccc'; gg.fillRect(xOf(s), 4, xOf(f) - xOf(s) + 0.5, bandH); s = f;
+      }
+    }
+    // 2クラスのスコア
+    if (m.key === 'w2') {
+      const y0 = 30, h = 24;
+      gg.strokeStyle = '#557'; gg.lineWidth = 1; gg.beginPath();
+      r.scores.forEach((v, f) => { const x = xOf(f + 0.5), y = y0 + h - v * h; f ? gg.lineTo(x, y) : gg.moveTo(x, y); }); gg.stroke();
+      gg.setLineDash([3, 3]); gg.strokeStyle = '#aa6'; gg.beginPath();
+      gg.moveTo(0, y0 + h - 0.46 * h); gg.lineTo(W, y0 + h - 0.46 * h); gg.stroke(); gg.setLineDash([]);
+    }
+    // 文字の番号と切れ目（赤い線）
+    gg.font = 'bold 11px sans-serif'; gg.textAlign = 'center';
+    r.segments.forEach(([a, b], i) => {
+      gg.fillStyle = '#222'; if (xOf(b) - xOf(a) > 12) gg.fillText(i + 1, (xOf(a) + xOf(b)) / 2, 4 + bandH / 2 + 4);
+      gg.fillStyle = '#e02020'; gg.fillRect(xOf(a) - 1, 0, 2, H); gg.fillRect(xOf(b) - 1, 0, 2, H);
+    });
+    gg.textAlign = 'start';
+  });
+  // 今のフレーム（すべての段で同じ位置）
+  canvases.forEach(c => {
+    const gg = c.getContext('2d'), H = parseInt(c.getAttribute('height'));
+    const x0 = xOf(curFrame), x1 = xOf(curFrame + 1);
+    gg.fillStyle = 'rgba(0,0,0,.18)'; gg.fillRect(x0, 0, Math.max(x1 - x0, 1), H);
+    gg.fillStyle = '#111'; gg.fillRect((x0 + x1) / 2 - 1, 0, 2, H);
+  });
+}
+function frameFromEvent(e) {
+  const rect = e.target.getBoundingClientRect();
+  return Math.floor((e.clientX - rect.left) / rect.width * nFrames);
+}
+canvases.forEach(c => {
+  c.addEventListener('mousedown', e => { if (!nFrames) return; dragging = true; player.pause(); segEnd = null; seekFrame(frameFromEvent(e)); });
+  c.addEventListener('mousemove', e => {
+    if (!nFrames) return;
+    const f = Math.min(Math.max(frameFromEvent(e), 0), nFrames - 1);
+    c.title = `フレーム ${f}（${(f / fps).toFixed(2)} 秒）`;
+    if (dragging) seekFrame(f);
+  });
+});
+window.addEventListener('mouseup', () => dragging = false);
+window.addEventListener('resize', () => layout());
+
+/* ---------------- 結果・判定 ---------------- */
+function renderResults() {
+  const el = document.getElementById('results'), sl = document.getElementById('segLists');
+  if (!info) { el.innerHTML = '<div class="hint">' + (cur ? '分割中…' : '動画を選ぶと分割します') + '</div>'; sl.innerHTML = ''; return; }
+  el.innerHTML = METHODS.map(m => {
+    const r = info.methods[m.key];
+    if (!r) return `<div class="mcard"><h3>${m.name}</h3><div class="hint">分割できませんでした（下の理由を確認）</div></div>`;
+    const n = r.segments.length, c = info.chars;
+    return `<div class="mcard">
+      <h3><span>${m.name}</span>${r.judge ? `<span class="dot j-${r.judge}" style="font-size:12px">${r.judge}${r.override ? '（手で決定）' : ''}</span>` : '<span class="dot">単語未入力</span>'}</h3>
+      <div class="big">${n} 区間 ${info.word ? `<span style="font-size:14px; color:${n === c ? '#1b6e2e' : '#a12a35'}">（単語は ${c} 文字${n === c ? '：同じ' : '：' + (n > c ? n - c + ' 区間多い' : c - n + ' 区間少ない')}）</span>` : ''}</div>
+      <div class="hint" style="margin-top:0">${r.frames} フレーム ／ ${r.fps.toFixed(1)} fps</div>
+      <div class="judgebtns">
+        <button class="auto ${!r.override ? 'on' : ''}" onclick="setOverride('${m.key}', '')">自動${r.auto ? '（' + r.auto + '）' : ''}</button>
+        ${['正認識', '誤認識', '未検出'].map(j => `<button class="j-${j} ${r.override === j ? 'on' : ''}" onclick="setOverride('${m.key}', '${j}')">${j}</button>`).join('')}
+      </div></div>`;
+  }).join('') + `<button class="act secondary small" onclick="rerun()">この動画を分割し直す</button>`;
+  sl.innerHTML = METHODS.map(m => {
+    const r = info.methods[m.key]; if (!r) return '';
+    return `<div style="font-size:12px; margin-top:6px"><b>${m.short}</b>
+      <div class="seglist">${r.segments.map(([a, b], i) => `<button onclick="playSeg('${m.key}', ${i})">${i + 1}文字目 ▶ ${a}〜${b - 1}（${b - a}f）</button>`).join('') || '<span class="hint">文字区間がありません</span>'}</div></div>`;
+  }).join('');
+}
+async function setOverride(method, judge) {
+  info = await (await fetch('/api/word/override', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({video: cur, method, judge})})).json();
+  renderResults(); updateListItem();
+}
+async function saveWord(word) {
+  if (!cur) return;
+  info = await (await fetch('/api/word/word', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({video: cur, word})})).json();
+  renderResults(); updateListItem();
+}
+async function rerun() {
+  const video = cur; info = null; renderResults();
+  const d = await (await fetch('/api/word/run', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({video, force: true})})).json();
+  if (cur !== video) return;
+  info = d; buildCuts(); layout(); renderResults(); updateListItem();
+  if (d.errors && Object.keys(d.errors).length) showMsg('runMsg', Object.values(d.errors).join('\n'), true);
+}
+function updateListItem() {
+  const v = videos.find(x => x.video === cur);
+  if (v && info) {
+    v.word = info.word; v.recognized = METHODS.some(m => info.methods[m.key]);
+    METHODS.forEach(m => { const r = info.methods[m.key]; v.done[m.key] = r ? r.judge : null; v.segs[m.key] = r ? r.segments.length : null; });
+  }
+  renderList(); loadSummary();
+}
+async function batchRun() {
+  const todo = videos.filter(v => !v.recognized && inFolder(v));
+  const btn = document.getElementById('batchBtn'); btn.disabled = true;
+  let n = 0;
+  for (const v of todo) {
+    showMsg('batchMsg', `分割中 ${n + 1} / ${todo.length}: ${v.video}`);
+    await fetch('/api/word/run', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({video: v.video})});
+    n++;
+  }
+  btn.disabled = false; showMsg('batchMsg', `${n} 本を分割しました`);
+  await loadVideos(); loadSummary();
+}
+
+/* ---------------- 集計 ---------------- */
+async function loadSummary() {
+  const d = await (await fetch('/api/word/summary' + (folderSel ? '?folder=' + encodeURIComponent(folderSel) : ''))).json();
+  let html = `<div class="hint" style="margin:0 0 4px">範囲: <b>${folderSel ? esc(folderSel) : 'すべてのフォルダ'}</b></div>
+    <table><tr><th class="l">方法</th><th>サンプル数</th><th>正認識</th><th>誤認識</th><th>未検出</th><th>認識率</th><th>未判定</th></tr>`;
+  d.methods.forEach(r => html += `<tr><td class="l">${r.short}</td><td>${r['サンプル数']}</td><td>${r['正認識']}</td><td>${r['誤認識']}</td><td>${r['未検出']}</td>
+    <td><b>${r.rate === null ? '－' : r.rate + '%'}</b></td><td>${r['未判定']}</td></tr>`);
+  html += '</table>';
+  d.methods.forEach(r => { if (r.diff.length) html += `<div class="hint">${r.short}：区間の数 − 文字数 = ${r.diff.map(([k, n]) => `${k > 0 ? '+' + k : k}: ${n}本`).join('、')}</div>`; });
+  if (d.folders.length > 1) {
+    html += '<div class="section-title">フォルダごと</div><table><tr><th class="l">フォルダ</th>' + METHODS.map(m => `<th>${m.short}</th>`).join('') + '</tr>' +
+      d.folders.map(f => `<tr><td class="l">${esc(f.folder)}</td>` + METHODS.map(m => { const x = f.methods[m.key];
+        return `<td>${x.rate === null ? '－' : x.rate + '%'}<br><span style="color:#889">${x['正認識']}/${x['サンプル数']}</span></td>`; }).join('') + '</tr>').join('') + '</table>';
+  }
+  document.getElementById('summary').innerHTML = html;
+}
+async function reflect() {
+  const res = await fetch('/api/word/reflect', {method: 'POST'}); const d = await res.json();
+  if (res.ok) showMsg('sumMsg', '反映しました: ' + d.reflected.join('、'), false); else showMsg('sumMsg', d.error, true);
+}
+
+/* ---------------- 設定 ---------------- */
+let editDirs = [], lastSettings = null;
+async function openSettings(keep) {
+  const d = await (await fetch('/api/single/settings')).json(); lastSettings = d.settings;
+  if (!keep) editDirs = d.settings.word_dirs.map(x => ({...x}));
+  const fields = [['word_division_repo', 'Fingerspelling-word-division のフォルダ（分割のコード。2クラスは ../hand.pickle も使う）'],
+                  ['word3_model', '3クラスのモデル（best_model.pth）'], ['word2_model', '2クラスのモデル（hand_sign_boundary_classifier.pth）']];
+  document.getElementById('settingsForm').innerHTML = `
+    <div class="field"><label>単語動画のフォルダ（複数可。サブフォルダも含む。*_labeled.mp4 は除く）</label>
+    ${editDirs.map((x, i) => `<div style="display:flex; gap:6px; margin-bottom:5px; align-items:center">
+      <input type="text" style="width:130px" placeholder="呼び名" value="${esc(x.name)}" onchange="editDirs[${i}].name=this.value">
+      <input type="text" style="flex:1" placeholder="フォルダのパス" value="${esc(x.path)}" onchange="editDirs[${i}].path=this.value">
+      <span class="ok-mark ${d.ok.word_dirs[i] ? 'y' : 'n'}">${i < d.ok.word_dirs.length ? (d.ok.word_dirs[i] ? '✓' : '✗') : '（未保存）'}</span>
+      <button class="act secondary small" onclick="editDirs.splice(${i}, 1); openSettings(true)">削除</button></div>`).join('')}
+    <button class="act secondary small" onclick="editDirs.push({name: '', path: ''}); openSettings(true)">＋ フォルダを追加</button></div>` +
+    fields.map(([k, l]) => `<div class="field"><label>${l}<span class="ok-mark ${d.ok[k] ? 'y' : 'n'}">${d.ok[k] ? '✓ 見つかりました' : '✗ 見つかりません'}</span></label>
+      <input type="text" id="s_${k}" value="${esc(d.settings[k])}"></div>`).join('');
+  document.getElementById('settingsModal').classList.add('show');
+}
+function closeSettings() { document.getElementById('settingsModal').classList.remove('show'); }
+async function saveSettings() {
+  const body = {word_dirs: editDirs};
+  ['word_division_repo', 'word3_model', 'word2_model'].forEach(k => body[k] = document.getElementById('s_' + k).value.trim());
+  await fetch('/api/single/settings', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  await openSettings(); await loadVideos(); loadSummary();
+}
+
+/* ---------------- キー操作 ---------------- */
+document.addEventListener('keydown', e => {
+  if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
+  if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); step(1); }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); step(-1); }
+  else if (e.key === '.') jumpCut(1);
+  else if (e.key === ',') jumpCut(-1);
+  else if (e.key === ']') goVideo(1);
+  else if (e.key === '[') goVideo(-1);
+});
+function showMsg(id, t, err) { const el = document.getElementById(id); el.textContent = t; el.className = 'msg ' + (err ? 'err' : 'ok'); }
+function esc(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
+(async () => {
+  const c = await (await fetch('/api/word/config')).json();
+  METHODS = c.methods;
+  layout();
+  await loadVideos(); loadSummary();
+  if (!c.ok.word_dirs.some(Boolean)) openSettings();
+})();
+</script>
+</body>
+</html>
