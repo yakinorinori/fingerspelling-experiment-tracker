@@ -145,6 +145,14 @@ def find_dir(names, marker):
     return None
 
 
+def find_file(cands):
+    """候補のうち最初に見つかったファイル（無ければ最初の候補）"""
+    for c in cands:
+        if Path(c).is_file():
+            return c
+    return cands[0]
+
+
 def default_settings():
     char_repo = find_character_repo()
     models = char_repo / 'results' / 'models'
@@ -157,6 +165,9 @@ def default_settings():
               or char_repo.parent / 'fingerspelling-motion')
     wd = (find_dir(['Fingerspelling-word-division', 'fingerspelling-word-division', '単語分割'], 'eval_transformer.py')
           or char_repo.parent / 'Fingerspelling-word-division')
+    seg = (find_dir(['fingerspelling-segmentation'], 'segment.py')
+           or char_repo.parent / 'fingerspelling-segmentation')
+    seg_models = sorted((seg / 'models').glob('seg_*.pt'), key=lambda p: p.stat().st_mtime) if (seg / 'models').is_dir() else []
     return {
         'video_dir': str(video_root / '単語分割' / '単体文字'),   # 古い設定（フォルダ1つ）。video_dirs に移す
         'video_dirs': [],                 # [{"name": "山口", "path": ".../単体文字"}, ...]  複数のフォルダをまとめて扱う
@@ -175,6 +186,12 @@ def default_settings():
         'word_division_repo': str(wd),
         'word3_model': str(wd / 'best_model.pth'),
         'word2_model': str(wd / 'hand_sign_boundary_classifier.pth'),
+        'word2_svm': str(find_file([wd.parent / 'hand.pickle', wd / 'hand.pickle',
+                                    char_repo.parent / 'fingerspelling-svm' / 'SVM学習' / 'hand.pickle',
+                                    char_repo.parent / 'fingerspelling-svm' / 'hand.pickle'])),
+        # 新手法（fingerspelling-segmentation の train.py --final で保存したモデル。無ければ新しいもの）
+        'seg_repo': str(seg),
+        'seg_model': str(seg_models[-1] if seg_models else seg / 'models' / 'seg_conf+loc+change+skel_tcn.pt'),
         'flip': False,
         'show_result': 'after_play',     # after_play: 1回再生し終わってから結果を出す / immediately
     }
@@ -261,8 +278,8 @@ def save_settings(new):
     return s
 
 
-DIR_SETTINGS = ['character_repo', 'handshape_dir', 'motion_repo', 'word_division_repo']
-FILE_SETTINGS = ['static_model', 'dynamic_model', 'unified_model', 'handshape_model', 'handshape_scaler', 'word3_model', 'word2_model',
+DIR_SETTINGS = ['character_repo', 'handshape_dir', 'motion_repo', 'word_division_repo', 'seg_repo']
+FILE_SETTINGS = ['static_model', 'dynamic_model', 'unified_model', 'handshape_model', 'handshape_scaler', 'word3_model', 'word2_model', 'word2_svm', 'seg_model',
                  'motion_transformer_model', 'motion_cnn_model']
 
 

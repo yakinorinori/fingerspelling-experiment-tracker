@@ -116,9 +116,10 @@
     <div class="controls">
       <label>切れ目で止める
         <select id="stopAt" onchange="buildCuts(); draw()">
-          <option value="both">3クラス・2クラス両方</option>
+          <option value="both">すべての方法</option>
           <option value="w3">3クラスだけ</option>
           <option value="w2">2クラスだけ</option>
+          <option value="ns">新手法だけ</option>
           <option value="none">止めない</option>
         </select></label>
       <label>速さ
@@ -136,6 +137,7 @@
         <div class="track"><div class="tracklabel">再生バー</div><canvas class="tl" id="tl_bar" height="26"></canvas></div>
         <div class="track"><div class="tracklabel">3クラス<br>静止/動作/遷移</div><canvas class="tl" id="tl_w3" height="46"></canvas></div>
         <div class="track"><div class="tracklabel">2クラス<br>文字/遷移・スコア</div><canvas class="tl" id="tl_w2" height="58"></canvas></div>
+        <div class="track"><div class="tracklabel">新手法<br>静止/動作/遷移</div><canvas class="tl" id="tl_ns" height="58"></canvas></div>
       </div>
       <div class="legend">
         <span><span class="sw" style="background:#4a90d9"></span>静止</span>
@@ -144,7 +146,7 @@
         <span><span class="sw" style="background:#dde1e7"></span>遷移</span>
         <span><span class="sw" style="background:#e02020; width:3px"></span>切れ目（文字の始まり・終わり）</span>
         <span><span class="sw" style="background:#222; width:2px"></span>今のフレーム</span>
-        <span>2クラスの線: 遷移らしさのスコア（点線 = 0.46）</span>
+        <span>2クラスの線: 遷移らしさのスコア（点線 = 0.46）／ 新手法の線: 遷移の確率</span>
       </div>
     </div>
     <div class="section-title">切り出された文字（押すとその区間だけ再生）</div>
@@ -185,7 +187,8 @@
 </div></div>
 
 <script>
-const COLORS = {w3: {0: '#4a90d9', 1: '#f0a030', 2: '#dde1e7'}, w2: {0: '#5cb85c', 2: '#dde1e7'}};
+const COLORS = {w3: {0: '#4a90d9', 1: '#f0a030', 2: '#dde1e7'}, w2: {0: '#5cb85c', 2: '#dde1e7'},
+                ns: {0: '#4a90d9', 1: '#f0a030', 2: '#dde1e7'}};
 const FILTERS = {
   all: ['すべて', v => true],
   noword: ['単語未入力', v => !v.word],
@@ -341,7 +344,7 @@ function playSeg(key, i) {
 }
 
 /* ---------------- タイムライン ---------------- */
-const canvases = ['tl_bar', 'tl_w3', 'tl_w2'].map(id => document.getElementById(id));
+const canvases = ['tl_bar', 'tl_w3', 'tl_w2', 'tl_ns'].map(id => document.getElementById(id));
 function tlWidth() {
   const avail = document.getElementById('tlscroll').clientWidth - 96;
   const z = parseInt(document.getElementById('zoom').value);
@@ -371,7 +374,7 @@ function draw() {
     const c = canvases[mi + 1], gg = c.getContext('2d'), H = parseInt(c.getAttribute('height'));
     const r = info && info.methods[m.key];
     if (!r) { gg.fillStyle = '#889'; gg.font = '11px sans-serif'; gg.fillText('まだ分割していないか、分割できませんでした', 6, H / 2); return; }
-    const bandH = m.key === 'w2' ? 22 : 30;
+    const bandH = m.key === 'w3' ? 30 : 22;
     // ラベルの色（同じラベルが続く所はまとめて描く）
     let s = 0;
     for (let f = 1; f <= r.labels.length; f++) {
@@ -386,6 +389,12 @@ function draw() {
       r.scores.forEach((v, f) => { const x = xOf(f + 0.5), y = y0 + h - v * h; f ? gg.lineTo(x, y) : gg.moveTo(x, y); }); gg.stroke();
       gg.setLineDash([3, 3]); gg.strokeStyle = '#aa6'; gg.beginPath();
       gg.moveTo(0, y0 + h - 0.46 * h); gg.lineTo(W, y0 + h - 0.46 * h); gg.stroke(); gg.setLineDash([]);
+    }
+    // 新手法の遷移の確率
+    if (m.key === 'ns') {
+      const y0 = 30, h = 24;
+      gg.strokeStyle = '#557'; gg.lineWidth = 1; gg.beginPath();
+      r.scores.forEach((v, f) => { const x = xOf(f + 0.5), y = y0 + h - v * h; f ? gg.lineTo(x, y) : gg.moveTo(x, y); }); gg.stroke();
     }
     // 文字の番号と切れ目（赤い線）
     gg.font = 'bold 11px sans-serif'; gg.textAlign = 'center';
@@ -505,8 +514,11 @@ let editDirs = [], lastSettings = null;
 async function openSettings(keep) {
   const d = await (await fetch('/api/single/settings')).json(); lastSettings = d.settings;
   if (!keep) editDirs = d.settings.word_dirs.map(x => ({...x}));
-  const fields = [['word_division_repo', 'Fingerspelling-word-division のフォルダ（分割のコード。2クラスは ../hand.pickle も使う）'],
-                  ['word3_model', '3クラスのモデル（best_model.pth）'], ['word2_model', '2クラスのモデル（hand_sign_boundary_classifier.pth）']];
+  const fields = [['word_division_repo', 'Fingerspelling-word-division のフォルダ（分割のコード）'],
+                  ['word3_model', '3クラスのモデル（best_model.pth）'], ['word2_model', '2クラスのモデル（hand_sign_boundary_classifier.pth）'],
+                  ['word2_svm', '2クラスが使う手型SVM（hand.pickle。元のコードが作業フォルダの1つ上から読むもの）'],
+                  ['seg_repo', '新手法: fingerspelling-segmentation のフォルダ'],
+                  ['seg_model', '新手法のモデル（fingerspelling-segmentation の models/seg_*.pt）']];
   document.getElementById('settingsForm').innerHTML = `
     <div class="field"><label>単語動画のフォルダ（複数可。サブフォルダも含む。*_labeled.mp4 は除く）</label>
     ${editDirs.map((x, i) => `<div style="display:flex; gap:6px; margin-bottom:5px; align-items:center">
@@ -522,7 +534,7 @@ async function openSettings(keep) {
 function closeSettings() { document.getElementById('settingsModal').classList.remove('show'); }
 async function saveSettings() {
   const body = {word_dirs: editDirs};
-  ['word_division_repo', 'word3_model', 'word2_model'].forEach(k => body[k] = document.getElementById('s_' + k).value.trim());
+  ['word_division_repo', 'word3_model', 'word2_model', 'word2_svm', 'seg_repo', 'seg_model'].forEach(k => body[k] = document.getElementById('s_' + k).value.trim());
   await fetch('/api/single/settings', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   await openSettings(); await loadVideos(); loadSummary();
 }

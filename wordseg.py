@@ -13,7 +13,11 @@
   2クラス: Transformer_Between_main.py の TransformerGestureRecognizer と TransformerLetterSplitter
            1フレームごとに遷移らしさのスコア（手が無い・最初の4フレームは0）→ スコアが 0.46 未満の区間を文字とし、
            前後を2フレームずつ削って、10フレーム以上残った区間を1文字とする
-           （hand_sign_boundary_classifier.pth と ../hand.pickle が必要。作業フォルダをリポジトリにして動かす）
+           （hand_sign_boundary_classifier.pth と hand.pickle が必要。hand.pickle の場所は設定で指定する）
+
+  新手法: fingerspelling-segmentation（train.py --final で保存した models/seg_*.pt）
+           確信度・体に対する手の位置（ガウス分布）・切り替わり・骨格から、フレームごとに 遷移/静止/動作 を出す。
+           表示は3クラスと同じ色（0 静止 / 1 動作 / 2 遷移）にそろえる
 
 正解: 動画を見て単語（かな）を入れる（data/word_labels.csv）。文字数と区間の数が同じなら「正認識」と仮に判定し、
      1文字ずつに切れているかを目で確かめて、正認識／誤認識を手で決める。
@@ -21,6 +25,7 @@
 import csv
 import json
 import os
+import re
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +46,9 @@ METHODS = [
     {'key': 'w2', 'name': '2クラス（文字区間/遷移区間）', 'short': '2クラス', 'setting': 'word2_model',
      'title': '指文字単語分割（2クラス: 文字区間/遷移区間)',
      'classes': {0: '文字区間', 2: '遷移区間'}},
+    {'key': 'ns', 'name': '新手法（手がかりを組み合わせて学習）', 'short': '新手法', 'setting': 'seg_model',
+     'title': '指文字単語分割（新手法: 手がかりを組み合わせて学習）',
+     'classes': {0: '静止', 1: '動作', 2: '遷移'}},
 ]
 METHOD_BY_KEY = {m['key']: m for m in METHODS}
 CATEGORY = '3. 単語分割'
@@ -126,6 +134,30 @@ def save_word(video, word):
 
 
 # ---------------------------------------------------------------- 分割
+def work_dir_for(svm):
+    """
+    Transformer_Between_main.py は「作業フォルダの1つ上の hand.pickle」を読む。
+    設定した hand.pickle を data/word2_work/hand.pickle に置き（リンクかコピー）、data/word2_work/run を作業フォルダにする
+    """
+    base = sc.DATA_DIR / 'word2_work'
+    run = base / 'run'
+    run.mkdir(parents=True, exist_ok=True)
+    link = base / 'hand.pickle'
+    try:
+        ok = link.resolve() == svm.resolve() and link.exists()
+    except OSError:
+        ok = False
+    if not ok:
+        if link.exists() or link.is_symlink():
+            link.unlink()
+        try:
+            link.symlink_to(svm.resolve())
+        except OSError:
+            import shutil
+            shutil.copy2(svm, link)
+    return run
+
+
 class chdir:
     """Fingerspelling-word-division のコードは作業フォルダからの相対パス（../hand.pickle など）を使うので、その間だけ移る"""
     def __init__(self, path):
@@ -160,11 +192,15 @@ def segment_w3(path, model_path, repo):
     E, T = mods['eval_transformer'], mods['TransformerModel']
     key = ('w3model', str(model_path), Path(model_path).stat().st_mtime)
     if key not in sc._cache:
-        model = T.TimeSeriesTransformer(feature_size=125, num_classes=3, seq_length=W3_WINDOW, nhead=5)
-        model.load_state_dict(torch.load(model_path, map_location='cpu'))
+        state = torch.load(model_path, map_location='cpu')
+        conf = w3_config(repo, state)
+        model = T.TimeSeriesTransformer(feature_size=conf['feature_size'], num_classes=conf['num_classes'],
+                                        seq_length=conf['window'], nhead=conf['nhead'])
+        model.load_state_dict(state)
         model.eval()
-        sc._cache[key] = model
-    model = sc._cache[key]
+        sc._cache[key] = (model, conf)
+    model, conf = sc._cache[key]
+    D, window = conf['feature_size'], conf['window']
 
     cap = cv2.VideoCapture(str(path))
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
@@ -178,19 +214,23 @@ def segment_w3(path, model_path, repo):
             res = hands.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
             if res.multi_hand_landmarks:
                 hl = res.multi_hand_landmarks[0]
-                feats.append(E.extract_hand_features(hl, prev))
+                f = list(E.extract_hand_features(hl, prev))
+                if len(f) != D:
+                    raise RuntimeError(f'3クラスのモデルは {D} 次元ですが、eval_transformer.py の特徴量は {len(f)} 次元です。'
+                                       'モデルを学習したときの eval_transformer.py（特徴量の関数）を使ってください')
+                feats.append(f)
                 prev = hl
             else:
-                feats.append([0] * 125)
+                feats.append([0] * D)
     cap.release()
     n = len(feats)
     labels, scores = [], []
     with torch.no_grad():
-        for i in range(0, n - W3_WINDOW + 1, W3_WINDOW):
-            x = torch.tensor(feats[i:i + W3_WINDOW], dtype=torch.float).unsqueeze(0)
+        for i in range(0, n - window + 1, window):
+            x = torch.tensor(feats[i:i + window], dtype=torch.float).unsqueeze(0)
             p = torch.softmax(model(x), dim=1).numpy()[0]
-            labels += [int(p.argmax())] * W3_WINDOW
-            scores += [float(p[2])] * W3_WINDOW
+            labels += [int(p.argmax())] * window
+            scores += [float(p[2])] * window
     if labels and len(labels) < n:                       # 端数は最後のラベルで埋める（元のコードと同じ）
         labels += [labels[-1]] * (n - len(labels))
         scores += [scores[-1]] * (n - len(scores))
@@ -200,10 +240,35 @@ def segment_w3(path, model_path, repo):
             'segments': runs_to_segments([l != 2 for l in labels])}
 
 
+def w3_config(repo, state):
+    """
+    3クラスのモデルの設定。特徴量の次元とクラス数は保存したモデルの形から、ヘッド数と窓の大きさは
+    手元の eval_transformer.py の main() の値から決める（GitHub の版は 125 次元・ヘッド5・窓5）
+    """
+    D = int(state['decoder.weight'].shape[1])
+    conf = {'feature_size': D, 'num_classes': int(state['decoder.weight'].shape[0]), 'nhead': None, 'window': W3_WINDOW}
+    try:
+        src = (Path(repo) / 'eval_transformer.py').read_text(encoding='utf-8')
+        main = src[src.find('def main'):]
+        for k, pat in [('nhead', r'nhead\s*=\s*(\d+)'), ('window', r'\bwindow\s*=\s*(\d+)')]:
+            m = re.search(pat, main)
+            if m:
+                conf[k] = int(m.group(1))
+    except OSError:
+        pass
+    if not conf['nhead'] or D % conf['nhead']:
+        # ヘッド数がわからない・割り切れないときは、学習時と同じ（TransformerModel.py の既定の考え方）で D を割り切る最大の 9 以下
+        conf['nhead'] = max(h for h in range(1, 10) if D % h == 0)
+    return conf
+
+
 def segment_w2(path, model_path, repo):
     """2クラス：Transformer_Between_main.py の TransformerLetterSplitter.extract_letter_frames と同じ計算"""
     import cv2
-    with chdir(repo):
+    svm = Path(sc.load_settings()['word2_svm']).expanduser()
+    if not svm.is_file():
+        raise RuntimeError(f'2クラスに使う hand.pickle が見つかりません: {svm}（⚙設定で場所を指定してください）')
+    with chdir(work_dir_for(svm)):
         B = sc.isolated_import(repo, ['Transformer_Between_main'])['Transformer_Between_main']
         key = ('w2rec', str(model_path), Path(model_path).stat().st_mtime)
         if key not in sc._cache:
@@ -246,6 +311,32 @@ def segment_w2(path, model_path, repo):
     return {'frames': n, 'fps': float(fps), 'labels': labels, 'scores': scores, 'segments': segs}
 
 
+NS_TO_W3 = {0: 2, 1: 0, 2: 1}       # fingerspelling-segmentation（0 遷移 / 1 静止 / 2 動作）→ 表示（0 静止 / 1 動作 / 2 遷移）
+
+
+def seg_api(repo):
+    """fingerspelling-segmentation の fsseg.api（パッケージなので名前はぶつからない）"""
+    import importlib
+    import sys
+    repo = str(Path(repo).expanduser().resolve())
+    key = ('seg_api', repo)
+    if key not in sc._cache:
+        if not (Path(repo) / 'fsseg' / 'api.py').is_file():
+            raise RuntimeError(f'fingerspelling-segmentation が見つかりません: {repo}（設定の「新手法のフォルダ」）')
+        if repo not in sys.path:
+            sys.path.insert(0, repo)
+        sc._cache[key] = importlib.import_module('fsseg.api')
+    return sc._cache[key]
+
+
+def segment_ns(path, model_path, repo):
+    """新手法：fingerspelling-segmentation の segment_video と同じ"""
+    r = seg_api(repo).segment_video(path, model_path)
+    probs = r['probs']
+    return {'frames': r['frames'], 'fps': r['fps'], 'labels': [NS_TO_W3[int(l)] for l in r['labels']],
+            'scores': [float(p[0]) for p in probs], 'segments': r['segments']}
+
+
 def get_results(video):
     with db() as con:
         rows = con.execute('SELECT * FROM word_results WHERE video=?', (video,)).fetchall()
@@ -268,12 +359,14 @@ def run_methods(video, force=False):
             continue
         try:
             with _lock:
-                r = (segment_w3 if m['key'] == 'w3' else segment_w2)(resolve_video(video), mp_, repo)
+                if m['key'] == 'ns':
+                    r = segment_ns(resolve_video(video), mp_, s['seg_repo'])
+                else:
+                    r = (segment_w3 if m['key'] == 'w3' else segment_w2)(resolve_video(video), mp_, repo)
         except Exception as e:
             msg = f'{type(e).__name__}: {e}'
-            if 'hand.pickle' in str(e):
-                msg = (f'2クラスには {repo.parent / "hand.pickle"} が必要です（Transformer_Between_main.py が '
-                       '作業フォルダの1つ上の hand.pickle を読むため）')
+            if 'size mismatch' in msg:
+                msg = msg.splitlines()[0] + '（' + msg.splitlines()[1].strip()[:160] + ' …）'
             errors[m['key']] = msg
             continue
         with db() as con:
@@ -370,6 +463,14 @@ def reflect():
             if e is None:
                 cands = con.execute('SELECT * FROM experiments WHERE category=? ORDER BY id', (CATEGORY,)).fetchall()
                 e = next((x for x in cands if m['short'] in x['title']), None)
+            if e is None and item['key'] == 'ns':          # 前からある記録には無いので作る
+                now = datetime.now().isoformat(timespec='seconds')
+                con.execute('INSERT INTO experiments (title, category, description, status, class_count, columns, rows, '
+                            'notes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                            (m['title'], CATEGORY, '確信度・体に対する手の位置（ガウス分布）・切り替わり・骨格を組み合わせ、'
+                             'フレームごとに 遷移/静止/動作 を出すモデル（fingerspelling-segmentation）による単語分割。',
+                             '予定', 3, '[]', '[]', '', now, now))
+                e = con.execute('SELECT * FROM experiments WHERE title=?', (m['title'],)).fetchone()
             if e is None:
                 continue
             cols, rows = json.loads(e['columns']), json.loads(e['rows'])
