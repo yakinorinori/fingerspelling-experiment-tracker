@@ -88,6 +88,7 @@ let videoExps = {};   // 動画で行える実験（/api/single/experiments）
 
 function videoExpFor(e) {
   if (e.category === '3. 単語分割' || (e.title || '').startsWith('指文字単語分割')) return {key: '', href: '/word'};
+  if (e.category === '6. 文章中判別' || (e.title || '').startsWith('手話文章中')) return {key: '', href: '/sentence'};
   const x = Object.values(videoExps).find(x => x.title === e.title) ||
             Object.values(videoExps).find(x => x.category === e.category);
   return x ? {...x, href: '/video/' + x.key} : null;
@@ -96,7 +97,8 @@ async function loadVideoExps() {
   try { videoExps = await (await fetch('/api/single/experiments')).json(); } catch (err) { videoExps = {}; }
   document.getElementById('videoLinks').innerHTML = Object.values(videoExps)
     .sort((a, b) => a.name.localeCompare(b.name))
-    .concat([{name: '3. 単語分割（3クラス・2クラス）', key: '', href: '/word'}])
+    .concat([{name: '3. 単語分割（3クラス・2クラス）', key: '', href: '/word'},
+             {name: '6. 文章中の指文字（切る・認識する）', key: '', href: '/sentence'}])
     .sort((a, b) => a.name.localeCompare(b.name))
     .map(x => `<a class="newbtn linkbtn" href="${x.href || '/video/' + x.key}">${esc(x.name)}</a>`).join('');
 }
