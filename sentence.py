@@ -6,6 +6,8 @@
   条件 s_3class    3クラスだけで切る（文章全体を3クラス＋HSMM で切る）
   条件 s_loc3class 指文字らしさ（手の位置）→3クラスで切る（動画ごとに「指文字／それ以外」の2状態HMMで部分を見つけ、
                    その中を3クラス＋HSMM で切る）
+  条件 s_lh_loc3class 左手＋指文字らしさ→3クラスで切る（Pose の左手の手がかりと指文字らしさで、動画ごとに3状態
+                   〔指文字／両手の手話／片手の手話・休み〕のHMMを当てはめ、指文字の部分の中を3クラス＋HSMM で切る）
   認識 統一モデル と 既存（静止状態SVM＋動作指文字。区間ごとにどちらかの文字を選べるとする）
 
 判定
@@ -33,7 +35,9 @@ WORDS_CSV = sc.DATA_DIR / 'sentence_words.csv'
 EXP_TITLE = '手話文章中の指文字単語判別'
 EXP_CATEGORY = '6. 文章中判別'
 
-CONDITIONS = {'s_3class': '3クラスだけで切る', 's_loc3class': '指文字らしさ（手の位置）→3クラスで切る'}
+CONDITIONS = {'s_3class': '3クラスだけで切る', 's_loc3class': '指文字らしさ（手の位置）→3クラスで切る',
+              's_lh_loc3class': '左手＋指文字らしさ→3クラスで切る'}
+SHORT = {'s_3class': '3クラスだけ', 's_loc3class': '指文字らしさ→3クラス', 's_lh_loc3class': '左手＋指文字らしさ→3クラス'}
 MODELS = {'unified': '統一モデル', 'existing': '既存（静止SVM＋動作指文字）'}
 # 目で見る判定（種類 → 選べる値。最初の値が「正しい」）
 JUDGES = {
@@ -354,7 +358,7 @@ def reflect():
         cols, rows = json.loads(e['columns']), json.loads(e['rows'])
         written = 0
         for item in s:
-            short = '3クラスだけ' if item['condition'] == 's_3class' else '指文字らしさ→3クラス'
+            short = SHORT[item['condition']]
             for k, j in JUDGES.items():
                 cnt = item['judge'][k]
                 n = sum(cnt.values())

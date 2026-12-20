@@ -114,6 +114,7 @@
         <span><span class="sw" style="background:#4a7bd0"></span>切った文字（1文字）</span>
         <span><span class="sw" style="background:#2e9b4f"></span>指文字らしさ・指文字の状態の確率（線）</span>
         <span><span class="sw" style="background:#999"></span>3クラスの文字の確率（線）</span>
+        <span><span class="sw" style="background:#9b59b6"></span>両手の手話の状態の確率（線・左手の条件）</span>
         <span>クリックでその場所へ</span>
       </div>
     </div>
@@ -257,6 +258,7 @@ function draw() {
     };
     line(d.letter_prob, '#999');
     line(d.fs_prob, '#2e9b4f');
+    line(d.two_hand_prob, '#9b59b6');
     g.fillStyle = '#e74c3c'; g.fillRect(X(f), 0, 2 * devicePixelRatio, H);
   }
   document.getElementById('frameInfo').textContent = `フレーム ${f} / ${frames ? frames - 1 : '－'}`;
