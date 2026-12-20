@@ -92,7 +92,7 @@ def default_settings():
     video_root = sc.find_character_repo().parent.parent / 'Fingerspelling' / 'Video'
     d = video_root / '単語分割' / '手話指文字動画実験001'
     return {'dirs': [{'name': d.name, 'path': str(d)}], 'seg_repo': str(find_seg_repo()),
-            'model': '', 'python': sys.executable}
+            'models': [], 'python': sys.executable}
 
 
 def load_settings():
@@ -107,9 +107,12 @@ def load_settings():
 
 def save_settings(new):
     s = load_settings()
-    for k in ('seg_repo', 'model', 'python'):
+    for k in ('seg_repo', 'python'):
         if k in new:
             s[k] = str(new[k]).strip()
+    if 'models' in new:
+        s['models'] = [str(m).strip() for m in new['models'] if str(m).strip()]
+    s.pop('model', None)
     if 'dirs' in new:
         used, dirs = set(), []
         for d in new['dirs']:
@@ -229,17 +232,18 @@ def auto_judge(data, words_text):
 
 
 # ---------------------------------------------------------------- 切る・認識する（sentence.py を別のプロセスで）
-def run_video(video, force=False, conditions=None):
+def run_video(video, force=False, conditions=None, models=None):
     path = resolve_video(video)
     s = load_settings()
     repo = Path(s['seg_repo']).expanduser()
     if not (repo / 'sentence.py').is_file():
         raise RuntimeError(f'fingerspelling-segmentation-3class が見つかりません: {repo}（⚙ 設定）')
     conds = conditions or list(CONDITIONS)
+    models = models or selected_models()
+    if not models:
+        raise RuntimeError('3クラスの学習済みモデルがありません（3class で python train.py）')
     cmd = [s['python'] or sys.executable, '-W', 'ignore', str(repo / 'sentence.py'), str(path), '--json',
-           '--conditions', ','.join(conds)]
-    if s.get('model'):
-        cmd += ['--model', s['model']]
+           '--conditions', ','.join(conds), '--models', ','.join(models)]
     if force:
         cmd.append('--force')
     res = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True)
@@ -248,25 +252,61 @@ def run_video(video, force=False, conditions=None):
     item = json.loads(res.stdout.strip().splitlines()[-1])[0]
     now = datetime.now().isoformat(timespec='seconds')
     with _lock, db() as con:
-        for c in conds:
-            data = item['conditions'].get(c)
-            con.execute('INSERT OR REPLACE INTO sentence_results VALUES (?,?,?,?,?,?)',
-                        (video, c, data.get('model') if data else s.get('model'), json.dumps(data, ensure_ascii=False) if data else None,
-                         item['errors'].get(c), now))
+        for m in models:
+            for c in conds:
+                k = f'{c}|{m}'                                    # condition の列には「条件|モデル」を入れる
+                data = item['runs'].get(k)
+                con.execute('INSERT OR REPLACE INTO sentence_results VALUES (?,?,?,?,?,?)',
+                            (video, k, m, json.dumps(data, ensure_ascii=False) if data else None, item['errors'].get(k), now))
     return item['errors']
 
 
-def list_models():
+_models_cache = {'key': None, 'models': []}
+
+
+def list_models(refresh=False):
+    """3class の学習済みモデル [{key, title}]（sentence.py --list-models。同じ設定の間は覚えておく）"""
     s = load_settings()
     repo = Path(s['seg_repo']).expanduser()
     if not (repo / 'sentence.py').is_file():
         return []
-    res = subprocess.run([s['python'] or sys.executable, '-W', 'ignore', str(repo / 'sentence.py'), '--list-models'],
-                         cwd=str(repo), capture_output=True, text=True)
-    try:
-        return json.loads(res.stdout.strip().splitlines()[-1])['models']
-    except (ValueError, IndexError, KeyError):
-        return []
+    mdir = repo / 'models'
+    ck = (str(repo), max((p.stat().st_mtime for p in mdir.glob('*')), default=0) if mdir.is_dir() else 0)
+    if refresh or _models_cache['key'] != ck:
+        res = subprocess.run([s['python'] or sys.executable, '-W', 'ignore', str(repo / 'sentence.py'), '--list-models'],
+                             cwd=str(repo), capture_output=True, text=True)
+        try:
+            _models_cache.update(key=ck, models=json.loads(res.stdout.strip().splitlines()[-1])['models'])
+        except (ValueError, IndexError, KeyError):
+            return []
+    return _models_cache['models']
+
+
+def selected_models():
+    """比べる3クラスのモデル（⚙設定。空なら c2_B か、学習済みの最初のもの）"""
+    s = load_settings()
+    if s.get('models'):
+        return s['models']
+    av = [m['key'] for m in list_models()]
+    for c in ('c2_B', 'c5_B_C1_C2t', 'c3_B_C1_C2t'):
+        if c in av:
+            return [c]
+    return av[:1]
+
+
+def model_title(m):
+    return next((x.get('title') or m for x in list_models() if x['key'] == m), m)
+
+
+def run_keys():
+    """比べる組み合わせ「切り方の条件|3クラスのモデル」（モデルごとに、切り方の条件を並べる）"""
+    return [f'{c}|{m}' for m in selected_models() for c in CONDITIONS]
+
+
+def key_info(k):
+    c, _, m = k.partition('|')
+    return {'key': k, 'condition': c, 'model': m, 'cond_title': CONDITIONS.get(c, c), 'model_title': model_title(m),
+            'title': f'{CONDITIONS.get(c, c)}（{model_title(m)}）'}
 
 
 def all_results():
@@ -288,11 +328,11 @@ def video_info(video, words=None, all_=None):
     words = load_words() if words is None else words
     res, jud, memo = all_ or all_results()
     out = {'video': video, 'folder': video.partition('/')[0], 'words': words.get(video),
-           'conditions': {}}
-    for c, title in CONDITIONS.items():
+           'conditions': {}, 'keys': [key_info(k) for k in run_keys()]}
+    for c in run_keys():
         r = res.get(video, {}).get(c)
         data = json.loads(r['data']) if r is not None and r['data'] else None
-        item = {'title': title, 'error': r['error'] if r is not None else None, 'data': data,
+        item = {**key_info(c), 'error': r['error'] if r is not None else None, 'data': data,
                 'judgments': jud.get(video, {}).get(c, {}), 'memo': memo.get(video, {}).get(c, '')}
         if data is not None and out['words'] is not None:
             item['auto'] = auto_judge(data, out['words'])
@@ -307,8 +347,8 @@ def summary(folder=None):
     words = load_words()
     res, jud, _ = all_results()
     out = []
-    for c, title in CONDITIONS.items():
-        row = {'condition': c, 'title': title, 'videos': 0, 'judge': {}, 'auto': {}}
+    for c in run_keys():
+        row = {**key_info(c), 'videos': 0, 'judge': {}, 'auto': {}}
         for k, j in JUDGES.items():
             row['judge'][k] = {v: 0 for v in j['values']}
         tot = {m: {'words': 0, 'found': 0, 'sent_ok': 0, 'extra': 0, 'all_ok': 0} for m in MODELS}
@@ -358,7 +398,7 @@ def reflect():
         cols, rows = json.loads(e['columns']), json.loads(e['rows'])
         written = 0
         for item in s:
-            short = SHORT[item['condition']]
+            short = f"{item['model']} {SHORT.get(item['condition'], item['condition'])}"
             for k, j in JUDGES.items():
                 cnt = item['judge'][k]
                 n = sum(cnt.values())
@@ -417,11 +457,12 @@ def api_videos():
     words = load_words()
     res, jud, _ = all_results()
     out = []
+    keys = run_keys()
     for v in list_videos():
         out.append({'video': v, 'folder': v.partition('/')[0], 'words': words.get(v),
-                    'done': {c: len(jud.get(v, {}).get(c, {})) for c in CONDITIONS},
-                    'run': {c: c in res.get(v, {}) for c in CONDITIONS}})
-    return jsonify({'videos': out, 'folders': list(folders()), 'batch': _batch})
+                    'done': {c: len(jud.get(v, {}).get(c, {})) for c in keys},
+                    'run': {c: c in res.get(v, {}) for c in keys}})
+    return jsonify({'videos': out, 'folders': list(folders()), 'batch': _batch, 'keys': [key_info(k) for k in keys]})
 
 
 @bp.route('/api/sentence/info')
@@ -456,7 +497,8 @@ def api_batch():
         return jsonify(_batch)
     res, _, _ = all_results()
     folder = (request.json or {}).get('folder') or None
-    todo = [v for v in list_videos(folder) if any(c not in res.get(v, {}) for c in CONDITIONS)]
+    keys = run_keys()
+    todo = [v for v in list_videos(folder) if any(c not in res.get(v, {}) for c in keys)]
     threading.Thread(target=_batch_run, args=(todo,), daemon=True).start()
     return jsonify(_batch | {'total': len(todo)})
 
@@ -472,7 +514,7 @@ def api_words():
 @bp.route('/api/sentence/judge', methods=['PUT'])
 def api_judge():
     d = request.json or {}
-    if d.get('condition') not in CONDITIONS or d.get('kind') not in JUDGES:
+    if str(d.get('condition', '')).partition('|')[0] not in CONDITIONS or d.get('kind') not in JUDGES:
         abort(400)
     with db() as con:
         if d.get('value'):
@@ -527,6 +569,12 @@ def api_summary():
     return jsonify({'summary': summary(request.args.get('folder') or None), 'judges': JUDGES, 'models': MODELS})
 
 
+@bp.route('/api/sentence/allmodels')
+def api_allmodels():
+    """⚙設定で選べる3クラスのモデルと、いま選んでいるもの"""
+    return jsonify({'models': list_models(refresh=True), 'selected': selected_models()})
+
+
 @bp.route('/api/sentence/reflect', methods=['POST'])
 def api_reflect():
     try:
@@ -542,7 +590,9 @@ def api_export():
     buf = io.StringIO()
     w = csv.writer(buf)
     head = ['video', '正解の単語']
-    for c, t in CONDITIONS.items():
+    keys = run_keys()
+    for c in keys:
+        t = key_info(c)['title']
         head += [f'{t}_部分', f'{t}_区間数', f'{t}_統一', f'{t}_静止SVM', f'{t}_動作指文字']
         head += [f'{t}_{j["name"]}' for j in JUDGES.values()]
         head += [f'{t}_自動 {n} 読めた単語' for n in MODELS.values()]
@@ -550,7 +600,7 @@ def api_export():
     for v in list_videos():
         info = video_info(v, words, all_)
         row = [v, info['words'] or '']
-        for c in CONDITIONS:
+        for c in keys:
             x = info['conditions'][c]
             d = x['data'] or {}
             rec = d.get('recognized') or {}

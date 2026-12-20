@@ -56,6 +56,8 @@
   .judges { display: grid; grid-template-columns: 140px 1fr; gap: 4px 8px; margin-top: 8px; align-items: center; font-size: 12px; }
   .judges button { font-size: 11px; padding: 3px 9px; border: 1px solid #bbb; background: #fff; border-radius: 10px; cursor: pointer; margin-right: 3px; }
   .judges button.on { background: #4a7bd0; border-color: #4a7bd0; color: #fff; }
+  .mtab { font-size: 12px; padding: 3px 10px; border: 1px solid #4a7bd0; background: #fff; color: #4a7bd0; border-radius: 12px; cursor: pointer; margin-left: 3px; }
+  .mtab.on { background: #4a7bd0; color: #fff; }
   .judges button.on.good { background: #2e9b4f; border-color: #2e9b4f; }
   .memo { width: 100%; padding: 5px 7px; border: 1px solid #ccc; border-radius: 5px; font-size: 12px; margin-top: 6px; }
   .act { padding: 6px 12px; border: 1px solid #4a7bd0; background: #4a7bd0; color: #fff; border-radius: 5px; cursor: pointer; font-size: 12px; }
@@ -68,6 +70,8 @@
   .modal .box { background: #fff; border-radius: 10px; padding: 18px 20px; width: 900px; max-width: 96vw; max-height: 92vh; overflow-y: auto; }
   .field { margin-bottom: 9px; font-size: 12px; }
   .field label { display: block; font-size: 11px; color: #667; margin-bottom: 3px; }
+  #sModels label { display: inline-flex; align-items: center; gap: 4px; color: #222; font-size: 12px; margin: 0; }
+  #sModels input { width: auto; }
   .field input, .field select { width: 100%; padding: 5px 7px; border: 1px solid #ccc; border-radius: 5px; font-size: 12px; }
   table { border-collapse: collapse; font-size: 12px; width: 100%; margin-bottom: 10px; }
   th, td { border: 1px solid #ddd; padding: 4px 6px; text-align: right; }
@@ -97,6 +101,7 @@
   <div class="main">
     <div class="top">
       <div class="vtitle" id="vtitle">左の一覧から文章動画を選んでください</div>
+      <span class="msg">3クラスのモデル</span><span id="modelTabs"></span>
       <button class="act secondary small" onclick="runCurrent(true)">↻ 切り直す</button>
     </div>
     <div class="player"><video id="player" playsinline muted preload="auto"></video></div>
@@ -134,9 +139,9 @@
   <div class="field"><label>文章動画のフォルダ（1行に「呼び名 | パス」か パスだけ）</label>
     <textarea id="sDirs" rows="3" style="width:100%;font-size:12px;padding:5px"></textarea><div class="msg" id="sDirsOk"></div></div>
   <div class="field"><label>fingerspelling-segmentation-3class の場所</label><input id="sRepo"><div class="msg" id="sRepoOk"></div></div>
-  <div class="field"><label>3クラスのモデル（学習した条件）</label><select id="sModel"></select></div>
+  <div class="field"><label>比べる3クラスのモデル（学習した条件。いくつでも。どれも選ばなければ c2_B）</label><div id="sModels" style="display:flex;flex-wrap:wrap;gap:4px 14px"></div></div>
   <div class="field"><label>Python（torch・mediapipe が入っているもの。空ならこのアプリと同じ）</label><input id="sPython"><div class="msg" id="sPyOk"></div></div>
-  <div class="hint">モデルを変えると、次に開いた動画から そのモデルで切り直します（前の結果は条件・モデルごとに保存されます）</div>
+  <div class="hint">選んだモデルごとに、3つの切り方の条件で切ります（モデルを足すと、次に開いた動画から足したモデルでも切ります。結果は条件・モデルごとに保存されます）</div>
   <div style="text-align:right;margin-top:10px">
     <button class="act secondary" onclick="closeModal('settingsModal')">閉じる</button>
     <button class="act" onclick="saveSettings()">保存</button></div>
@@ -157,6 +162,7 @@
 
 <script>
 const CONDS = {{ conditions | tojson }};
+let KEYS = [], curModel = '';            // KEYS: 比べる組み合わせ [{key（条件|モデル）, condition, model, title, ...}]
 const MODELS = Object.fromEntries({{ models.items() | list | tojson }});
 const JUDGES = {{ judges | tojson }};
 const JKEYS = ['find', 'cut', 'rec_unified', 'rec_existing'];
@@ -170,26 +176,38 @@ const post = (url, body) => api(url, {method: 'POST', headers: {'Content-Type': 
 async function loadVideos() {
   const d = await api('/api/sentence/videos');
   videos = d.videos;
+  setKeys(d.keys);
   const sel = document.getElementById('folderSel');
   sel.innerHTML = '<option value="">すべてのフォルダ</option>' + d.folders.map(f => `<option ${f === folderSel ? 'selected' : ''}>${esc(f)}</option>`).join('');
   if (d.batch.state === 'running') document.getElementById('batchMsg').textContent = `まとめて切っています ${d.batch.done} / ${d.batch.total}`;
   renderList();
 }
-const nJudged = v => Object.values(v.done).reduce((a, b) => a + b, 0);
-const total = Object.keys(CONDS).length * JKEYS.length;
+function setKeys(keys) {
+  KEYS = keys;
+  const ms = [...new Set(KEYS.map(k => k.model))];
+  if (!ms.includes(curModel)) curModel = ms[0] || '';
+  document.getElementById('modelTabs').innerHTML = ms.map(m => {
+    const t = KEYS.find(k => k.model === m).model_title;
+    return `<button class="mtab ${m === curModel ? 'on' : ''}" title="${esc(t)}" onclick="curModel='${esc(m)}'; setKeys(KEYS); if (info) render()">${esc(m)}</button>`;
+  }).join('');
+}
+const keysOf = m => KEYS.filter(k => k.model === m);
+const nJudged = v => KEYS.reduce((a, k) => a + (v.done[k.key] || 0), 0);
+const total = () => KEYS.length * JKEYS.length;
 function shown() {
   const hide = document.getElementById('hideDone').checked;
-  return videos.filter(v => (!folderSel || v.folder === folderSel) && (!hide || nJudged(v) < total || v.video === current));
+  return videos.filter(v => (!folderSel || v.folder === folderSel) && (!hide || nJudged(v) < total() || v.video === current));
 }
 function renderList() {
   const vs = shown();
   const all = videos.filter(v => !folderSel || v.folder === folderSel);
   document.getElementById('counts').textContent =
-    `${all.length} 本 ／ 判定済み ${all.filter(v => nJudged(v) >= total).length} ／ 正解の単語あり ${all.filter(v => v.words !== null).length}`;
+    `${all.length} 本 ／ 判定済み ${all.filter(v => nJudged(v) >= total()).length} ／ 正解の単語あり ${all.filter(v => v.words !== null).length}`;
   document.getElementById('videoList').innerHTML = vs.map(v => `<div class="vitem ${v.video === current ? 'active' : ''}" onclick="openVideo('${esc(v.video)}')">
       <div>${esc(v.video.slice(v.folder.length + 1))}</div>
       <div class="marks">${v.words !== null ? `<span class="tag ok">${esc(v.words || '（指文字なし）')}</span>` : ''}
-        ${Object.keys(CONDS).map(c => `<span class="tag ${v.done[c] >= JKEYS.length ? 'ok' : ''}">${v.run[c] ? '判定 ' + v.done[c] + '/' + JKEYS.length : '未'}</span>`).join('')}</div></div>`).join('');
+        ${[...new Set(KEYS.map(k => k.model))].map(m => { const ks = keysOf(m), n = ks.reduce((a, k) => a + (v.done[k.key] || 0), 0);
+            return `<span class="tag ${n >= ks.length * JKEYS.length ? 'ok' : ''}">${esc(m)} ${ks.every(k => v.run[k.key]) ? n + '/' + ks.length * JKEYS.length : '未'}</span>`; }).join('')}</div></div>`).join('');
 }
 
 async function openVideo(v) {
@@ -198,6 +216,7 @@ async function openVideo(v) {
   document.getElementById('vtitle').textContent = v;
   player.src = '/api/sentence/video?path=' + encodeURIComponent(v);
   info = await api('/api/sentence/info?path=' + encodeURIComponent(v));
+  setKeys(info.keys);
   document.getElementById('wordsInput').value = info.words ?? '';
   document.getElementById('wordsState').textContent = info.words === null ? '未入力' : '保存済み';
   render();
@@ -213,7 +232,7 @@ async function runCurrent(force) {
     const d = await post('/api/sentence/run', {video: v, force});
     if (v !== current) return;
     info = d;
-    m.textContent = Object.keys(d.errors || {}).length ? Object.entries(d.errors).map(([c, e]) => `${CONDS[c]}: ${e}`).join('\n') : '';
+    m.textContent = Object.keys(d.errors || {}).length ? Object.entries(d.errors).map(([c, e]) => `${(KEYS.find(k => k.key === c) || {title: c}).title}: ${e}`).join('\n') : '';
     if (m.textContent) m.className = 'msg err';
     render();
     loadVideos();
@@ -225,14 +244,15 @@ function render() {
   const d0 = Object.values(info.conditions).find(c => c.data);
   fps = d0 ? d0.data.fps : 30;
   frames = d0 ? d0.data.frames : 0;
-  document.getElementById('tracks').innerHTML = Object.entries(CONDS).map(([c, t]) =>
-    `<div class="track"><div class="tracklabel">${esc(t)}</div><canvas class="tl" id="tl_${c}" height="42"></canvas></div>`).join('');
-  for (const c of Object.keys(CONDS)) {
+  const ks = keysOf(curModel);
+  document.getElementById('tracks').innerHTML = ks.map(k =>
+    `<div class="track"><div class="tracklabel">${esc(k.cond_title)}</div><canvas class="tl" id="tl_${esc(k.key)}" height="42"></canvas></div>`).join('');
+  for (const c of ks.map(k => k.key)) {
     const cv = document.getElementById('tl_' + c);
     cv.onclick = e => { if (frames) seek(Math.floor(e.offsetX / cv.clientWidth * frames)); };
   }
   draw();
-  document.getElementById('cards').innerHTML = Object.entries(CONDS).map(([c, t]) => cardHtml(c)).join('');
+  document.getElementById('cards').innerHTML = ks.map(k => cardHtml(k.key)).join('');
 }
 function draw() {
   const f = curFrame();
@@ -280,7 +300,7 @@ function cardHtml(c) {
   const rec = x.data.recognized;
   const tags = [['unified', '統'], ['static', '静'], ['dynamic', '動']];
   h += '<div class="clips">' + (x.clips || []).map((cl, k) => `<div class="clip">
-      <video id="clip_${c}_${k}" src="/api/sentence/clip?path=${encodeURIComponent(current)}&condition=${c}&n=${cl.n}" muted playsinline preload="metadata"
+      <video id="clip_${c}_${k}" src="/api/sentence/clip?path=${encodeURIComponent(current)}&condition=${encodeURIComponent(c)}&n=${cl.n}" muted playsinline preload="metadata"
              onclick="this.paused ? this.play() : this.pause()"></video>
       <div>${rec ? tags.filter(([m]) => rec[m]).map(([m, t]) => `<span class="rl" title="${esc((rec.top3 && rec.top3[m] && rec.top3[m][k] || []).map(y => y[0] + ' ' + Math.round(y[1] * 100) + '%').join('　'))}"><small>${t}</small>${esc(rec[m][k][0])}</span>`).join('') : ''}</div>
       <div>${cl.n}（${cl.seg[0]}〜${cl.seg[1] - 1}）</div></div>`).join('') + (x.clips && x.clips.length ? '' : '<div class="msg">切った文字はありません</div>') + '</div>';
@@ -395,16 +415,16 @@ async function openSettings() {
   document.getElementById('sRepoOk').textContent = d.ok.seg_repo ? '✓' : '✗ sentence.py が見つかりません（git pull してください）';
   document.getElementById('sPython').value = s.python;
   document.getElementById('sPyOk').textContent = d.ok.python ? '✓' : '✗';
-  const ms = await api('/api/sentence/models');
-  document.getElementById('sModel').innerHTML = '<option value="">自動（c2_B か学習済みのもの）</option>' +
-    ms.map(m => `<option value="${esc(m.key)}" ${m.key === s.model ? 'selected' : ''}>${esc(m.title || m.key)}（${esc(m.key)}）</option>`).join('');
+  const am = await api('/api/sentence/allmodels');
+  document.getElementById('sModels').innerHTML = am.models.map(m => `<label style="font-size:12px"><input type="checkbox" value="${esc(m.key)}"
+      ${(s.models || []).includes(m.key) ? 'checked' : ''}> ${esc(m.title || m.key)}（${esc(m.key)}）</label>`).join('') || '<span class="msg err">学習済みのモデルがありません</span>';
   document.getElementById('settingsModal').classList.add('show');
 }
 async function saveSettings() {
   const dirs = document.getElementById('sDirs').value.split('\n').map(l => l.trim()).filter(Boolean)
     .map(l => l.includes('|') ? {name: l.split('|')[0].trim(), path: l.split('|').slice(1).join('|').trim()} : {name: '', path: l});
   await put('/api/sentence/settings', {dirs, seg_repo: document.getElementById('sRepo').value,
-    model: document.getElementById('sModel').value, python: document.getElementById('sPython').value});
+    models: [...document.querySelectorAll('#sModels input:checked')].map(x => x.value), python: document.getElementById('sPython').value});
   closeModal('settingsModal');
   loadVideos();
   if (current) openVideo(current);
