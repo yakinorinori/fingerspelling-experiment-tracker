@@ -94,7 +94,7 @@
       <button class="act secondary" onclick="openSummary()">📊 集計・表に反映</button>
       <button class="act secondary" onclick="openSettings()">⚙ 設定</button>
       <div class="msg" id="batchMsg"></div>
-      <div class="hint">Space 再生・停止 ／ ← → 1フレーム ／ ] [ 次・前の動画 ／ W 正解の単語 ／ C 切った動画を順に再生</div>
+      <div class="hint">Space 再生・停止 ／ ← → 1フレーム ／ ] / N 次の動画 ／ [ / P 前の動画 ／ W 正解の単語 ／ C 切った動画を順に再生</div>
     </div>
   </div>
 
@@ -436,9 +436,10 @@ document.addEventListener('keydown', e => {
   if (e.key === ' ') { togglePlay(); e.preventDefault(); }
   else if (e.key === 'ArrowLeft') { step(-1); e.preventDefault(); }
   else if (e.key === 'ArrowRight') { step(1); e.preventDefault(); }
-  else if (e.key === ']' || e.key === '[') {
+  else if ([']', '[', 'n', 'N', 'p', 'P'].includes(e.key)) {
+    const dir = [']', 'n', 'N'].includes(e.key) ? 1 : -1;
     const vs = shown(), i = vs.findIndex(v => v.video === current);
-    const n = vs[Math.min(vs.length - 1, Math.max(0, i + (e.key === ']' ? 1 : -1)))];
+    const n = vs[Math.min(vs.length - 1, Math.max(0, i + dir))];
     if (n && n.video !== current) openVideo(n.video);
   }
   else if (e.key === 'w' || e.key === 'W') { document.getElementById('wordsInput').focus(); e.preventDefault(); }
