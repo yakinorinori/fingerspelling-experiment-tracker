@@ -13,7 +13,7 @@
 判定
   目で見る  指文字の部分を見つけられたか / 1文字ずつ切れたか / 認識した文字が合っているか（統一・既存）
   自動      文章ごとに正解の単語（複数可。空白か「、」で区切る）を入れ、認識した並びの中に続けて読めるか
-            （小さい文字は普通の文字として扱う：りょこう → りよこう）
+            （小さい文字は普通の文字、カタカナはひらがなとして扱う：りょこう・リョコウ → りよこう）
 """
 import csv
 import json
@@ -165,11 +165,13 @@ def resolve_video(video):
 
 
 # ---------------------------------------------------------------- 正解の単語（文章に複数）
+# カタカナはひらがなと同じに扱う（ア→あ。半角カタカナも）。ー はそのまま
+KATA = {c: c - 0x60 for c in range(0x30A1, 0x30F7)}
 SMALL = str.maketrans('ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ', 'あいうえおつやゆよわかけアイウエオツヤユヨワカケ')
 
 
 def norm(w):
-    return unicodedata.normalize('NFC', str(w or '')).strip().translate(SMALL)
+    return unicodedata.normalize('NFKC', str(w or '')).translate(KATA).strip().translate(SMALL)
 
 
 def split_words(text):
