@@ -90,7 +90,7 @@
     </div>
     <div id="videoList"></div>
     <div class="foot">
-      <button class="act secondary" onclick="batchRun()">まだ切っていない動画をまとめて切る</button>
+
       <button class="act secondary" onclick="openSummary()">📊 集計・表に反映</button>
       <button class="act secondary" onclick="openSettings()">⚙ 設定</button>
       <div class="msg" id="batchMsg"></div>
@@ -179,7 +179,6 @@ async function loadVideos() {
   setKeys(d.keys);
   const sel = document.getElementById('folderSel');
   sel.innerHTML = '<option value="">すべてのフォルダ</option>' + d.folders.map(f => `<option ${f === folderSel ? 'selected' : ''}>${esc(f)}</option>`).join('');
-  if (d.batch.state === 'running') document.getElementById('batchMsg').textContent = `まとめて切っています ${d.batch.done} / ${d.batch.total}`;
   renderList();
 }
 function setKeys(keys) {
@@ -212,6 +211,7 @@ function renderList() {
 
 async function openVideo(v) {
   current = v;
+  prefetchStatus({focus: v});
   renderList();
   document.getElementById('vtitle').textContent = v;
   player.src = '/api/sentence/video?path=' + encodeURIComponent(v);
@@ -366,17 +366,17 @@ function playClips() {
 }
 
 // ---------------------------------------------------------------- まとめて・集計・設定
-async function batchRun() {
-  const d = await post('/api/sentence/batch', {folder: folderSel});
-  document.getElementById('batchMsg').textContent = d.total ? `まとめて切っています 0 / ${d.total}` : '切っていない動画はありません';
-  const t = setInterval(async () => {
-    const x = await api('/api/sentence/videos');
-    videos = x.videos; renderList();
-    document.getElementById('batchMsg').textContent = x.batch.state === 'running' ? `まとめて切っています ${x.batch.done} / ${x.batch.total}`
-      : `終わりました ${x.batch.done} 本${x.batch.message ? '\n最後のエラー: ' + x.batch.message : ''}`;
-    if (x.batch.state !== 'running') clearInterval(t);
-  }, 3000);
+// 先に処理（文章動画を選んだモデル × 切り方の条件で切り続ける。開いた動画の後ろから）
+async function prefetchStatus(body) {
+  const s = await (body ? post('/api/sentence/prefetch', body) : api('/api/sentence/prefetch'));
+  document.getElementById('batchMsg').innerHTML = `先に処理 ${s.done} / ${s.total} 本` +
+    (s.paused ? '　⏸ 止めています' : s.running ? `<br>処理中：${esc(s.current)}` : (s.total && s.done >= s.total ? '　すべて済み' : '')) +
+    (s.errors ? `<br><span style="color:#c0392b" title="${esc(s.last_error)}">失敗 ${s.errors}</span>` : '') +
+    `　<a href="#" onclick="prefetchStatus({paused: ${!s.paused}}); return false">${s.paused ? '▶ 続ける' : '⏸ 止める'}</a>`;
 }
+prefetchStatus();
+setInterval(() => { prefetchStatus(); if (!current) loadVideos(); }, 5000);
+
 async function openSummary() {
   const d = await api('/api/sentence/summary?folder=' + encodeURIComponent(folderSel));
   document.getElementById('sumFolder').textContent = folderSel || 'すべてのフォルダ';

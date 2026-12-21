@@ -73,7 +73,7 @@ CREATE TABLE IF NOT EXISTS sentence_memos (
 );
 """
 _lock = threading.Lock()
-_batch = {'state': 'idle', 'done': 0, 'total': 0, 'message': ''}
+_run_lock = threading.Lock()      # 同じ動画を同時に切らない（画面と先に処理の間）
 
 
 def db():
@@ -248,7 +248,8 @@ def run_video(video, force=False, conditions=None, models=None):
            '--conditions', ','.join(conds), '--models', ','.join(models)]
     if force:
         cmd.append('--force')
-    res = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True)
+    with _run_lock:
+        res = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError(f'sentence.py が失敗しました: {res.stderr.strip()[-800:]}')
     item = json.loads(res.stdout.strip().splitlines()[-1])[0]
@@ -446,6 +447,8 @@ def page():
 @bp.route('/api/sentence/settings', methods=['GET', 'PUT'])
 def api_settings():
     s = save_settings(request.json or {}) if request.method == 'PUT' else load_settings()
+    if request.method == 'PUT':
+        prefetch.poke()                                   # フォルダ・モデルが変わったら見直す
     return jsonify({'settings': s, 'ok': check_settings(s)})
 
 
@@ -464,7 +467,7 @@ def api_videos():
         out.append({'video': v, 'folder': v.partition('/')[0], 'words': words.get(v),
                     'done': {c: len(jud.get(v, {}).get(c, {})) for c in keys},
                     'run': {c: c in res.get(v, {}) for c in keys}})
-    return jsonify({'videos': out, 'folders': list(folders()), 'batch': _batch, 'keys': [key_info(k) for k in keys]})
+    return jsonify({'videos': out, 'folders': list(folders()), 'keys': [key_info(k) for k in keys]})
 
 
 @bp.route('/api/sentence/info')
@@ -482,27 +485,83 @@ def api_run():
     return jsonify(video_info(d['video']) | {'errors': errors})
 
 
-def _batch_run(videos):
-    _batch.update(state='running', done=0, total=len(videos), message='')
-    for v in videos:
-        try:
-            run_video(v)
-        except Exception as e:
-            _batch['message'] = f'{v}: {e}'
-        _batch['done'] += 1
-    _batch['state'] = 'idle'
+class Prefetch:
+    """
+    文章動画のフォルダの動画を、選んだモデル × 切り方の条件で、バックグラウンドで先に切り続ける。
+    いま開いている動画の後ろから順に。1本ずつ _run_lock を取るので、画面で開いた動画は待っても今の1本が終わるまで。
+    全部済んだら30秒ごとに、新しい動画・モデルが無いか見直す
+    """
+    def __init__(self):
+        self.focus = None
+        self.paused = False
+        self.failed = set()          # 失敗した（動画, 組み合わせの並び）。同じなら繰り返さない
+        self.state = {'running': False, 'done': 0, 'total': 0, 'current': '', 'errors': 0, 'last_error': ''}
+        self._thread = None
+        self._wake = threading.Event()
+
+    def start(self):
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._loop, daemon=True)
+            self._thread.start()
+
+    def poke(self):
+        self._wake.set()
+
+    def _loop(self):
+        import time
+        while True:
+            if self.paused:
+                self.state['running'] = False
+                self._wake.wait(5)
+                self._wake.clear()
+                continue
+            try:
+                keys = tuple(run_keys())
+                vids = list_videos()
+                focus = self.focus
+                if focus in vids:
+                    i = vids.index(focus)
+                    vids = vids[i:] + vids[:i]
+                res, _, _ = all_results()
+                pending = [v for v in vids if any(k not in res.get(v, {}) for k in keys) and (v, keys) not in self.failed]
+                self.state.update(total=len(vids), done=len(vids) - len(pending), running=bool(pending))
+                if not pending:
+                    self.state['current'] = ''
+                    self._wake.wait(30)
+                    self._wake.clear()
+                    continue
+                for v in pending:
+                    if self.paused or self.focus != focus or self._wake.is_set():
+                        self._wake.clear()
+                        break
+                    self.state['current'] = v
+                    try:
+                        run_video(v)
+                        self.state['done'] += 1
+                    except Exception as e:                 # 1本の失敗で止めない
+                        self.failed.add((v, keys))
+                        self.state['errors'] = len(self.failed)
+                        self.state['last_error'] = f'{v}: {e}'
+            except Exception as e:
+                self.state['last_error'] = f'{type(e).__name__}: {e}'
+                time.sleep(10)
 
 
-@bp.route('/api/sentence/batch', methods=['POST'])
-def api_batch():
-    if _batch['state'] == 'running':
-        return jsonify(_batch)
-    res, _, _ = all_results()
-    folder = (request.json or {}).get('folder') or None
-    keys = run_keys()
-    todo = [v for v in list_videos(folder) if any(c not in res.get(v, {}) for c in keys)]
-    threading.Thread(target=_batch_run, args=(todo,), daemon=True).start()
-    return jsonify(_batch | {'total': len(todo)})
+prefetch = Prefetch()
+
+
+@bp.route('/api/sentence/prefetch', methods=['GET', 'POST'])
+def api_prefetch():
+    """先に処理する状況（POST で {focus: 開いた動画, paused: true/false}）"""
+    if request.method == 'POST':
+        d = request.json or {}
+        if 'focus' in d:
+            prefetch.focus = d['focus']
+        if 'paused' in d:
+            prefetch.paused = bool(d['paused'])
+        prefetch.poke()
+    prefetch.start()
+    return jsonify({**prefetch.state, 'paused': prefetch.paused})
 
 
 @bp.route('/api/sentence/words', methods=['PUT'])

@@ -284,4 +284,8 @@ def delete_experiment(eid):
 if __name__ == '__main__':
     init_db()
     print('実験記録アプリ: http://127.0.0.1:5002')
+    import os
+    if os.environ.get('WERKZEUG_RUN_MAIN') == 'true':     # 自動で再起動する debug の子プロセスだけで
+        from sentence import prefetch
+        prefetch.start()                                # 文章動画を先に切っておく（ずっと続ける）
     app.run(debug=True, host='0.0.0.0', port=5002)
