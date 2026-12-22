@@ -19,6 +19,7 @@ from flask import Flask, g, jsonify, render_template, request
 
 from singlechar import bp as singlechar_bp
 from wordseg import bp as wordseg_bp
+from sentence import bp as sentence_bp
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / 'data' / 'experiments.db'
@@ -27,6 +28,7 @@ app = Flask(__name__)
 app.config['JSON_AS_ASCII'] = False
 app.register_blueprint(singlechar_bp)   # 動画を見ながら実験する画面（/video/<実験>）
 app.register_blueprint(wordseg_bp)      # 単語分割の評価（/word）
+app.register_blueprint(sentence_bp)     # 文章中の指文字を切って認識する実験（/sentence）
 
 
 # ---------------------------------------------------------------- DB
@@ -282,4 +284,8 @@ def delete_experiment(eid):
 if __name__ == '__main__':
     init_db()
     print('実験記録アプリ: http://127.0.0.1:5002')
+    import os
+    if os.environ.get('WERKZEUG_RUN_MAIN') == 'true':     # 自動で再起動する debug の子プロセスだけで
+        from sentence import prefetch
+        prefetch.start()                                # 文章動画を先に切っておく（ずっと続ける）
     app.run(debug=True, host='0.0.0.0', port=5002)

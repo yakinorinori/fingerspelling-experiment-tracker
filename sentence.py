@@ -1,0 +1,677 @@
+# -*- coding: utf-8 -*-
+"""
+6. 文章中判別：手話の文章動画の中の指文字を見つけて1文字ずつ切り、切った動画の文字を認識する実験（動画を見ながら行う）
+
+切る・認識するのは fingerspelling-segmentation-3class の sentence.py（別のプロセスで動かし、結果を JSON で受け取る）
+  条件 s_3class    3クラスだけで切る（文章全体を3クラス＋HSMM で切る）
+  条件 s_loc3class 指文字らしさ（手の位置）→3クラスで切る（動画ごとに「指文字／それ以外」の2状態HMMで部分を見つけ、
+                   その中を3クラス＋HSMM で切る）
+  条件 s_lh_loc3class 左手＋指文字らしさ→3クラスで切る（Pose の左手の手がかりと指文字らしさで、動画ごとに3状態
+                   〔指文字／両手の手話／片手の手話・休み〕のHMMを当てはめ、指文字の部分の中を3クラス＋HSMM で切る）
+  認識 統一モデル と 既存（静止状態SVM＋動作指文字。区間ごとにどちらかの文字を選べるとする）
+
+判定
+  目で見る  指文字の部分を見つけられたか / 1文字ずつ切れたか / 認識した文字が合っているか（統一・既存）
+  自動      文章ごとに正解の単語（複数可。空白か「、」で区切る）を入れ、認識した並びの中に続けて読めるか
+            （小さい文字は普通の文字、カタカナはひらがなとして扱う：りょこう・リョコウ → りよこう）
+"""
+import csv
+import json
+import re
+import subprocess
+import sys
+import threading
+import unicodedata
+from datetime import datetime
+from pathlib import Path
+
+from flask import Blueprint, abort, jsonify, render_template, request, send_file
+
+import singlechar as sc
+
+bp = Blueprint('sentence', __name__)
+SETTINGS_PATH = sc.DATA_DIR / 'sentence_settings.json'
+WORDS_CSV = sc.DATA_DIR / 'sentence_words.csv'
+EXP_TITLE = '手話文章中の指文字単語判別'
+EXP_CATEGORY = '6. 文章中判別'
+
+CONDITIONS = {'s_3class': '3クラスだけで切る', 's_loc3class': '指文字らしさ（手の位置）→3クラスで切る',
+              's_lh_loc3class': '左手＋指文字らしさ→3クラスで切る'}
+SHORT = {'s_3class': '3クラスだけ', 's_loc3class': '指文字らしさ→3クラス', 's_lh_loc3class': '左手＋指文字らしさ→3クラス'}
+MODELS = {'unified': '統一モデル', 'existing': '既存（静止SVM＋動作指文字）'}
+# 目で見る判定（種類 → 選べる値。最初の値が「正しい」）
+JUDGES = {
+    'find': {'name': '指文字の部分', 'values': ['正しく見つけた', '見落とし', '普通の手話も指文字とした', 'ずれた']},
+    'cut': {'name': '1文字ずつ', 'values': ['正しく切れた', '多く切れた', '切れていない', 'ずれた']},
+    'rec_unified': {'name': '認識（統一モデル）', 'values': ['合っている', '一部合っている', '間違い']},
+    'rec_existing': {'name': '認識（既存）', 'values': ['合っている', '一部合っている', '間違い']},
+}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sentence_results (
+    video      TEXT NOT NULL,
+    condition  TEXT NOT NULL,
+    model      TEXT,              -- 3クラスのモデル（条件名）
+    data       TEXT,              -- sentence.py の結果（JSON）
+    error      TEXT,
+    updated_at TEXT,
+    PRIMARY KEY (video, condition)
+);
+CREATE TABLE IF NOT EXISTS sentence_judgments (
+    video      TEXT NOT NULL,
+    condition  TEXT NOT NULL,
+    kind       TEXT NOT NULL,     -- find / cut / rec_unified / rec_existing
+    value      TEXT,
+    updated_at TEXT,
+    PRIMARY KEY (video, condition, kind)
+);
+CREATE TABLE IF NOT EXISTS sentence_memos (
+    video      TEXT NOT NULL,
+    condition  TEXT NOT NULL,
+    memo       TEXT,
+    PRIMARY KEY (video, condition)
+);
+"""
+_lock = threading.Lock()
+_run_lock = threading.Lock()      # 同じ動画を同時に切らない（画面と先に処理の間）
+
+
+def db():
+    con = sc.db()
+    con.executescript(SCHEMA)
+    return con
+
+
+# ---------------------------------------------------------------- 設定
+def find_seg_repo():
+    return (sc.find_dir(['fingerspelling-segmentation-3class'], 'sentence.py')
+            or sc.find_character_repo().parent / 'fingerspelling-segmentation-3class')
+
+
+def default_settings():
+    video_root = sc.find_character_repo().parent.parent / 'Fingerspelling' / 'Video'
+    d = video_root / '単語分割' / '手話指文字動画実験001'
+    return {'dirs': [{'name': d.name, 'path': str(d)}], 'seg_repo': str(find_seg_repo()),
+            'models': [], 'python': sys.executable}
+
+
+def load_settings():
+    s = default_settings()
+    if SETTINGS_PATH.exists():
+        try:
+            s.update(json.loads(SETTINGS_PATH.read_text(encoding='utf-8')))
+        except (OSError, ValueError):
+            pass
+    return s
+
+
+def save_settings(new):
+    s = load_settings()
+    for k in ('seg_repo', 'python'):
+        if k in new:
+            s[k] = str(new[k]).strip()
+    if 'models' in new:
+        s['models'] = [str(m).strip() for m in new['models'] if str(m).strip()]
+    s.pop('model', None)
+    if 'dirs' in new:
+        used, dirs = set(), []
+        for d in new['dirs']:
+            path = str(d.get('path', '')).strip()
+            if not path:
+                continue
+            name = str(d.get('name', '')).strip().replace('/', '_') or sc.unique_name(path, used)
+            if name in used:
+                name = sc.unique_name(path, used)
+            used.add(name)
+            dirs.append({'name': name, 'path': path})
+        s['dirs'] = dirs
+    sc.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    SETTINGS_PATH.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding='utf-8')
+    return s
+
+
+def check_settings(s):
+    repo = Path(s['seg_repo']).expanduser()
+    return {'dirs': [Path(d['path']).expanduser().is_dir() for d in s['dirs']],
+            'seg_repo': (repo / 'sentence.py').is_file(), 'python': Path(s['python']).expanduser().is_file()}
+
+
+# ---------------------------------------------------------------- 動画
+def folders():
+    return {d['name']: Path(d['path']).expanduser() for d in load_settings()['dirs']}
+
+
+def list_videos(folder=None):
+    out = []
+    for name, root in folders().items():
+        if folder and name != folder or not root.is_dir():
+            continue
+        vids = [p for p in root.rglob('*') if p.is_file() and p.suffix.lower() in sc.VIDEO_EXTS
+                and not p.name.startswith('.')]
+        out += [f'{name}/{p.relative_to(root)}' for p in vids]
+    return sorted(out, key=lambda v: [int(t) if t.isdigit() else t for t in re.split(r'(\d+)', v)])
+
+
+def resolve_video(video):
+    name, _, rel = video.partition('/')
+    root = folders().get(name)
+    if root is None or not rel:
+        abort(404)
+    root = root.resolve()
+    path = (root / rel).resolve()
+    if root not in path.parents or not path.is_file():
+        abort(404)
+    return path
+
+
+# ---------------------------------------------------------------- 正解の単語（文章に複数）
+# カタカナはひらがなと同じに扱う（ア→あ。半角カタカナも）。ー はそのまま
+KATA = {c: c - 0x60 for c in range(0x30A1, 0x30F7)}
+SMALL = str.maketrans('ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ', 'あいうえおつやゆよわかけアイウエオツヤユヨワカケ')
+
+
+def norm(w):
+    return unicodedata.normalize('NFKC', str(w or '')).translate(KATA).strip().translate(SMALL)
+
+
+def split_words(text):
+    return [norm(w) for w in re.split(r'[\s、，,・/／]+', unicodedata.normalize('NFC', str(text or ''))) if norm(w)]
+
+
+def load_words():
+    if not WORDS_CSV.exists():
+        return {}
+    with open(WORDS_CSV, encoding='utf-8-sig', newline='') as f:
+        return {r['video']: r['words'] for r in csv.DictReader(f) if r.get('words') is not None}
+
+
+def save_words(video, words):
+    rows = []
+    if WORDS_CSV.exists():
+        with open(WORDS_CSV, encoding='utf-8-sig', newline='') as f:
+            rows = [r for r in csv.DictReader(f) if r['video'] != video]
+    rows.append({'video': video, 'words': words, 'updated_at': datetime.now().isoformat(timespec='seconds')})
+    sc.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    with open(WORDS_CSV, 'w', encoding='utf-8-sig', newline='') as f:
+        w = csv.DictWriter(f, fieldnames=['video', 'words', 'updated_at'])
+        w.writeheader()
+        w.writerows(sorted(rows, key=lambda r: r['video']))
+
+
+def auto_judge(data, words_text):
+    """
+    正解の単語ごとに、認識した並びの中に続けて読めるか（sentence.py の auto_judge と同じ）。
+    単語なし（空欄で保存）の文章は、指文字が無い文章として「切った本数が0なら ○」
+    """
+    words = split_words(words_text)
+    segs = data.get('segments', [])
+    rec = data.get('recognized') or {}
+    out = {'words': words, 'letters': sum(len(w) for w in words), 'clips': len(segs), 'models': {}}
+    cands = {}
+    if 'unified' in rec:
+        cands['unified'] = [{norm(x[0])} for x in rec['unified']]
+    if 'static' in rec and 'dynamic' in rec:
+        cands['existing'] = [{norm(s[0]), norm(d[0])} for s, d in zip(rec['static'], rec['dynamic'])]
+    for m, cs in cands.items():
+        used, found, pick = [False] * len(cs), [], []
+        for w in words:
+            pos = None
+            for i in range(len(cs) - len(w) + 1):
+                if not any(used[i:i + len(w)]) and all(w[j] in cs[i + j] for j in range(len(w))):
+                    pos = i
+                    break
+            if pos is not None:
+                used[pos:pos + len(w)] = [True] * len(w)
+                if m == 'existing':
+                    pick.append(['static' if norm(rec['static'][pos + j][0]) == w[j] else 'dynamic' for j in range(len(w))])
+            found.append(pos)
+            if m == 'existing' and pos is None:
+                pick.append(None)
+        out['models'][m] = {'found': found, 'n_found': sum(p is not None for p in found),
+                            'extra': used.count(False), 'all_ok': all(p is not None for p in found) and not used.count(False),
+                            **({'pick': pick} if m == 'existing' else {})}
+    return out
+
+
+# ---------------------------------------------------------------- 切る・認識する（sentence.py を別のプロセスで）
+def run_video(video, force=False, conditions=None, models=None):
+    path = resolve_video(video)
+    s = load_settings()
+    repo = Path(s['seg_repo']).expanduser()
+    if not (repo / 'sentence.py').is_file():
+        raise RuntimeError(f'fingerspelling-segmentation-3class が見つかりません: {repo}（⚙ 設定）')
+    conds = conditions or list(CONDITIONS)
+    models = models or selected_models()
+    if not models:
+        raise RuntimeError('3クラスの学習済みモデルがありません（3class で python train.py）')
+    cmd = [s['python'] or sys.executable, '-W', 'ignore', str(repo / 'sentence.py'), str(path), '--json',
+           '--conditions', ','.join(conds), '--models', ','.join(models)]
+    if force:
+        cmd.append('--force')
+    with _run_lock:
+        res = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f'sentence.py が失敗しました: {res.stderr.strip()[-800:]}')
+    item = json.loads(res.stdout.strip().splitlines()[-1])[0]
+    now = datetime.now().isoformat(timespec='seconds')
+    with _lock, db() as con:
+        for m in models:
+            for c in conds:
+                k = f'{c}|{m}'                                    # condition の列には「条件|モデル」を入れる
+                data = item['runs'].get(k)
+                con.execute('INSERT OR REPLACE INTO sentence_results VALUES (?,?,?,?,?,?)',
+                            (video, k, m, json.dumps(data, ensure_ascii=False) if data else None, item['errors'].get(k), now))
+    return item['errors']
+
+
+_models_cache = {'key': None, 'models': []}
+
+
+def list_models(refresh=False):
+    """3class の学習済みモデル [{key, title}]（sentence.py --list-models。同じ設定の間は覚えておく）"""
+    s = load_settings()
+    repo = Path(s['seg_repo']).expanduser()
+    if not (repo / 'sentence.py').is_file():
+        return []
+    mdir = repo / 'models'
+    ck = (str(repo), max((p.stat().st_mtime for p in mdir.glob('*')), default=0) if mdir.is_dir() else 0)
+    if refresh or _models_cache['key'] != ck:
+        res = subprocess.run([s['python'] or sys.executable, '-W', 'ignore', str(repo / 'sentence.py'), '--list-models'],
+                             cwd=str(repo), capture_output=True, text=True)
+        try:
+            _models_cache.update(key=ck, models=json.loads(res.stdout.strip().splitlines()[-1])['models'])
+        except (ValueError, IndexError, KeyError):
+            return []
+    return _models_cache['models']
+
+
+def selected_models():
+    """比べる3クラスのモデル（⚙設定。空なら c2_B か、学習済みの最初のもの）"""
+    s = load_settings()
+    if s.get('models'):
+        return s['models']
+    av = [m['key'] for m in list_models()]
+    for c in ('c2_B', 'c5_B_C1_C2t', 'c3_B_C1_C2t'):
+        if c in av:
+            return [c]
+    return av[:1]
+
+
+def model_title(m):
+    return next((x.get('title') or m for x in list_models() if x['key'] == m), m)
+
+
+def run_keys():
+    """比べる組み合わせ「切り方の条件|3クラスのモデル」（モデルごとに、切り方の条件を並べる）"""
+    return [f'{c}|{m}' for m in selected_models() for c in CONDITIONS]
+
+
+def key_info(k):
+    c, _, m = k.partition('|')
+    return {'key': k, 'condition': c, 'model': m, 'cond_title': CONDITIONS.get(c, c), 'model_title': model_title(m),
+            'title': f'{CONDITIONS.get(c, c)}（{model_title(m)}）'}
+
+
+def all_results():
+    with db() as con:
+        rows = con.execute('SELECT * FROM sentence_results').fetchall()
+        js = con.execute('SELECT * FROM sentence_judgments').fetchall()
+        ms = con.execute('SELECT * FROM sentence_memos').fetchall()
+    res, jud, memo = {}, {}, {}
+    for r in rows:
+        res.setdefault(r['video'], {})[r['condition']] = r
+    for j in js:
+        jud.setdefault(j['video'], {}).setdefault(j['condition'], {})[j['kind']] = j['value']
+    for m in ms:
+        memo.setdefault(m['video'], {})[m['condition']] = m['memo']
+    return res, jud, memo
+
+
+def video_info(video, words=None, all_=None):
+    words = load_words() if words is None else words
+    res, jud, memo = all_ or all_results()
+    out = {'video': video, 'folder': video.partition('/')[0], 'words': words.get(video),
+           'conditions': {}, 'keys': [key_info(k) for k in run_keys()]}
+    for c in run_keys():
+        r = res.get(video, {}).get(c)
+        data = json.loads(r['data']) if r is not None and r['data'] else None
+        item = {**key_info(c), 'error': r['error'] if r is not None else None, 'data': data,
+                'judgments': jud.get(video, {}).get(c, {}), 'memo': memo.get(video, {}).get(c, '')}
+        if data is not None and out['words'] is not None:
+            item['auto'] = auto_judge(data, out['words'])
+        if data is not None:
+            item['clips'] = [{'n': i + 1, 'seg': data['segments'][i]} for i in range(len(data.get('clips', [])))]
+        out['conditions'][c] = item
+    return out
+
+
+# ---------------------------------------------------------------- 集計・表に反映
+def summary(folder=None):
+    words = load_words()
+    res, jud, _ = all_results()
+    out = []
+    for c in run_keys():
+        row = {**key_info(c), 'videos': 0, 'judge': {}, 'auto': {}}
+        for k, j in JUDGES.items():
+            row['judge'][k] = {v: 0 for v in j['values']}
+        tot = {m: {'words': 0, 'found': 0, 'sent_ok': 0, 'extra': 0, 'all_ok': 0} for m in MODELS}
+        n_auto = clips = letters = 0
+        for v in list_videos(folder):
+            r = res.get(v, {}).get(c)
+            if r is None or not r['data']:
+                continue
+            row['videos'] += 1
+            for k, val in jud.get(v, {}).get(c, {}).items():
+                if k in row['judge'] and val in row['judge'][k]:
+                    row['judge'][k][val] += 1
+            if words.get(v) is None:
+                continue
+            a = auto_judge(json.loads(r['data']), words[v])
+            n_auto += 1
+            clips += a['clips']
+            letters += a['letters']
+            for m, x in a['models'].items():
+                t = tot[m]
+                t['words'] += len(a['words'])
+                t['found'] += x['n_found']
+                t['sent_ok'] += x['n_found'] == len(a['words'])
+                t['extra'] += x['extra']
+                t['all_ok'] += x['all_ok']
+        row['auto'] = {'videos': n_auto, 'clips': clips, 'letters': letters,
+                       **{m: {**t, 'word_rate': round(100 * t['found'] / t['words'], 1) if t['words'] else None,
+                              'sent_rate': round(100 * t['sent_ok'] / n_auto, 1) if n_auto else None,
+                              'all_rate': round(100 * t['all_ok'] / n_auto, 1) if n_auto else None}
+                          for m, t in tot.items()}}
+        out.append(row)
+    return out
+
+
+def reflect():
+    """
+    実験「手話文章中の指文字単語判別」の表に、条件ごとの行を書く
+      <条件> 指文字の部分 / 1文字ずつ / 認識（統一モデル）/ 認識（既存） … 目で見た判定の件数と、正しい割合
+      <条件> 自動 統一モデル / 既存 … 正解の単語の数・読めた単語の数・単語の正解率・文章の正解率・余分な区間
+    """
+    s = summary()
+    with db() as con:
+        e = (con.execute('SELECT * FROM experiments WHERE title=?', (EXP_TITLE,)).fetchone()
+             or con.execute('SELECT * FROM experiments WHERE category=? ORDER BY id', (EXP_CATEGORY,)).fetchone())
+        if e is None:
+            raise RuntimeError(f'実験「{EXP_TITLE}」が見つかりません（実験記録の画面で作ってください）')
+        cols, rows = json.loads(e['columns']), json.loads(e['rows'])
+        written = 0
+        for item in s:
+            short = f"{item['model']} {SHORT.get(item['condition'], item['condition'])}"
+            for k, j in JUDGES.items():
+                cnt = item['judge'][k]
+                n = sum(cnt.values())
+                if not n:
+                    continue
+                good = cnt[j['values'][0]]
+                sc.write_rows(cols, rows, f'{short} {j["name"]}',
+                              {'サンプル数': n, '正認識': good, '誤認識': n - good, '認識率': round(100 * good / n, 1),
+                               **{f'内訳 {v}': cnt[v] for v in j['values'][1:]}})
+                written += 1
+            a = item['auto']
+            if not a['videos']:
+                continue
+            for m, name in MODELS.items():
+                t = a[m]
+                if not t['words']:
+                    continue
+                sc.write_rows(cols, rows, f'{short} 自動 {name}',
+                              {'サンプル数': t['words'], '正認識': t['found'], '誤認識': t['words'] - t['found'],
+                               '認識率': t['word_rate'], '文章の正解率': t['sent_rate'], '余分な区間': t['extra'],
+                               '文章数': a['videos']})
+                written += 1
+        if not written:
+            raise RuntimeError('まだ判定した動画がありません')
+        note = (e['notes'] or '').rstrip()
+        stamp = (f"[文章動画で集計 {datetime.now().isoformat(timespec='minutes')}] フォルダ {'、'.join(folders())}。"
+                 "目で見た判定は 正認識＝正しく見つけた／正しく切れた／合っている。"
+                 "自動は 正解の単語ごとに認識した並びの中に続けて読めたか（既存は区間ごとに静止SVMか動作指文字のどちらかを選べる）、"
+                 "文章の正解率＝その文章の単語がすべて読めた割合、余分な区間＝単語に使われなかった区間の数")
+        con.execute('UPDATE experiments SET columns=?, rows=?, status=?, notes=?, updated_at=? WHERE id=?',
+                    (json.dumps(cols, ensure_ascii=False), json.dumps(rows, ensure_ascii=False),
+                     '実施中' if e['status'] == '予定' else e['status'], (note + '\n' if note else '') + stamp,
+                     datetime.now().isoformat(timespec='seconds'), e['id']))
+        return e['id']
+
+
+# ---------------------------------------------------------------- 画面・API
+@bp.route('/sentence')
+def page():
+    return render_template('sentence.html', conditions=CONDITIONS, models=MODELS, judges=JUDGES)
+
+
+@bp.route('/api/sentence/settings', methods=['GET', 'PUT'])
+def api_settings():
+    s = save_settings(request.json or {}) if request.method == 'PUT' else load_settings()
+    if request.method == 'PUT':
+        prefetch.poke()                                   # フォルダ・モデルが変わったら見直す
+    return jsonify({'settings': s, 'ok': check_settings(s)})
+
+
+@bp.route('/api/sentence/models')
+def api_models():
+    return jsonify(list_models())
+
+
+@bp.route('/api/sentence/videos')
+def api_videos():
+    words = load_words()
+    res, jud, _ = all_results()
+    out = []
+    keys = run_keys()
+    for v in list_videos():
+        out.append({'video': v, 'folder': v.partition('/')[0], 'words': words.get(v),
+                    'done': {c: len(jud.get(v, {}).get(c, {})) for c in keys},
+                    'run': {c: c in res.get(v, {}) for c in keys}})
+    return jsonify({'videos': out, 'folders': list(folders()), 'keys': [key_info(k) for k in keys]})
+
+
+@bp.route('/api/sentence/info')
+def api_info():
+    return jsonify(video_info(request.args.get('path', '')))
+
+
+@bp.route('/api/sentence/run', methods=['POST'])
+def api_run():
+    d = request.json or {}
+    try:
+        errors = run_video(d.get('video', ''), bool(d.get('force')))
+    except RuntimeError as e:
+        return jsonify({'error': str(e)}), 500
+    return jsonify(video_info(d['video']) | {'errors': errors})
+
+
+class Prefetch:
+    """
+    文章動画のフォルダの動画を、選んだモデル × 切り方の条件で、バックグラウンドで先に切り続ける。
+    いま開いている動画の後ろから順に。1本ずつ _run_lock を取るので、画面で開いた動画は待っても今の1本が終わるまで。
+    全部済んだら30秒ごとに、新しい動画・モデルが無いか見直す
+    """
+    def __init__(self):
+        self.focus = None
+        self.paused = False
+        self.failed = set()          # 失敗した（動画, 組み合わせの並び）。同じなら繰り返さない
+        self.state = {'running': False, 'done': 0, 'total': 0, 'current': '', 'errors': 0, 'last_error': ''}
+        self._thread = None
+        self._wake = threading.Event()
+
+    def start(self):
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._loop, daemon=True)
+            self._thread.start()
+
+    def poke(self):
+        self._wake.set()
+
+    def _loop(self):
+        import time
+        while True:
+            if self.paused:
+                self.state['running'] = False
+                self._wake.wait(5)
+                self._wake.clear()
+                continue
+            try:
+                keys = tuple(run_keys())
+                vids = list_videos()
+                focus = self.focus
+                if focus in vids:
+                    i = vids.index(focus)
+                    vids = vids[i:] + vids[:i]
+                res, _, _ = all_results()
+                pending = [v for v in vids if any(k not in res.get(v, {}) for k in keys) and (v, keys) not in self.failed]
+                self.state.update(total=len(vids), done=len(vids) - len(pending), running=bool(pending))
+                if not pending:
+                    self.state['current'] = ''
+                    self._wake.wait(30)
+                    self._wake.clear()
+                    continue
+                for v in pending:
+                    if self.paused or self.focus != focus or self._wake.is_set():
+                        self._wake.clear()
+                        break
+                    self.state['current'] = v
+                    try:
+                        run_video(v)
+                        self.state['done'] += 1
+                    except Exception as e:                 # 1本の失敗で止めない
+                        self.failed.add((v, keys))
+                        self.state['errors'] = len(self.failed)
+                        self.state['last_error'] = f'{v}: {e}'
+            except Exception as e:
+                self.state['last_error'] = f'{type(e).__name__}: {e}'
+                time.sleep(10)
+
+
+prefetch = Prefetch()
+
+
+@bp.route('/api/sentence/prefetch', methods=['GET', 'POST'])
+def api_prefetch():
+    """先に処理する状況（POST で {focus: 開いた動画, paused: true/false}）"""
+    if request.method == 'POST':
+        d = request.json or {}
+        if 'focus' in d:
+            prefetch.focus = d['focus']
+        if 'paused' in d:
+            prefetch.paused = bool(d['paused'])
+        prefetch.poke()
+    prefetch.start()
+    return jsonify({**prefetch.state, 'paused': prefetch.paused})
+
+
+@bp.route('/api/sentence/words', methods=['PUT'])
+def api_words():
+    d = request.json or {}
+    resolve_video(d.get('video', ''))
+    save_words(d['video'], unicodedata.normalize('NFC', str(d.get('words', ''))).strip())
+    return jsonify(video_info(d['video']))
+
+
+@bp.route('/api/sentence/judge', methods=['PUT'])
+def api_judge():
+    d = request.json or {}
+    if str(d.get('condition', '')).partition('|')[0] not in CONDITIONS or d.get('kind') not in JUDGES:
+        abort(400)
+    with db() as con:
+        if d.get('value'):
+            if d['value'] not in JUDGES[d['kind']]['values']:
+                abort(400)
+            con.execute('INSERT OR REPLACE INTO sentence_judgments VALUES (?,?,?,?,?)',
+                        (d['video'], d['condition'], d['kind'], d['value'], datetime.now().isoformat(timespec='seconds')))
+        else:
+            con.execute('DELETE FROM sentence_judgments WHERE video=? AND condition=? AND kind=?',
+                        (d['video'], d['condition'], d['kind']))
+    return jsonify(video_info(d['video']))
+
+
+@bp.route('/api/sentence/memo', methods=['PUT'])
+def api_memo():
+    d = request.json or {}
+    with db() as con:
+        con.execute('INSERT OR REPLACE INTO sentence_memos VALUES (?,?,?)', (d['video'], d['condition'], d.get('memo', '')))
+    return jsonify({'ok': True})
+
+
+@bp.route('/api/sentence/video')
+def api_video():
+    path = resolve_video(request.args.get('path', ''))
+    try:
+        return send_file(sc.playable_video(path), conditional=True,
+                         mimetype='video/mp4' if path.suffix.lower() != '.mov' else None)
+    except RuntimeError as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/sentence/clip')
+def api_clip():
+    """切った動画（sentence.py が results/clips/sentence/ に書き出したもの）"""
+    video, cond, n = request.args.get('path', ''), request.args.get('condition', ''), int(request.args.get('n', 0))
+    res, _, _ = all_results()
+    r = res.get(video, {}).get(cond)
+    if r is None or not r['data']:
+        abort(404)
+    clips = json.loads(r['data']).get('clips', [])
+    if not 1 <= n <= len(clips):
+        abort(404)
+    p = Path(clips[n - 1])
+    root = (Path(load_settings()['seg_repo']).expanduser() / 'results').resolve()
+    if root not in p.resolve().parents or not p.is_file():
+        abort(404)
+    return send_file(p, mimetype='video/mp4', conditional=True)
+
+
+@bp.route('/api/sentence/summary')
+def api_summary():
+    return jsonify({'summary': summary(request.args.get('folder') or None), 'judges': JUDGES, 'models': MODELS})
+
+
+@bp.route('/api/sentence/allmodels')
+def api_allmodels():
+    """⚙設定で選べる3クラスのモデルと、いま選んでいるもの"""
+    return jsonify({'models': list_models(refresh=True), 'selected': selected_models()})
+
+
+@bp.route('/api/sentence/reflect', methods=['POST'])
+def api_reflect():
+    try:
+        return jsonify({'id': reflect()})
+    except RuntimeError as e:
+        return jsonify({'error': str(e)}), 400
+
+
+@bp.route('/api/sentence/export.csv')
+def api_export():
+    import io
+    words, all_ = load_words(), all_results()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    head = ['video', '正解の単語']
+    keys = run_keys()
+    for c in keys:
+        t = key_info(c)['title']
+        head += [f'{t}_部分', f'{t}_区間数', f'{t}_統一', f'{t}_静止SVM', f'{t}_動作指文字']
+        head += [f'{t}_{j["name"]}' for j in JUDGES.values()]
+        head += [f'{t}_自動 {n} 読めた単語' for n in MODELS.values()]
+    w.writerow(head)
+    for v in list_videos():
+        info = video_info(v, words, all_)
+        row = [v, info['words'] or '']
+        for c in keys:
+            x = info['conditions'][c]
+            d = x['data'] or {}
+            rec = d.get('recognized') or {}
+            row += [' '.join(f'{a}-{b - 1}' for a, b in d.get('regions', [])), len(d.get('segments', [])),
+                    ''.join(y[0] for y in rec.get('unified', [])), ''.join(y[0] for y in rec.get('static', [])),
+                    ''.join(y[0] for y in rec.get('dynamic', []))]
+            row += [x['judgments'].get(k, '') for k in JUDGES]
+            a = x.get('auto')
+            row += [f"{a['models'][m]['n_found']}/{len(a['words'])}" if a and m in a['models'] else '' for m in MODELS]
+        w.writerow(row)
+    path = sc.DATA_DIR / 'sentence_results.csv'
+    path.write_bytes(('\ufeff' + buf.getvalue()).encode('utf-8'))
+    return send_file(path, mimetype='text/csv', as_attachment=True, download_name='sentence_results.csv')
