@@ -117,6 +117,7 @@
       <div id="tracks"></div>
       <div class="legend">
         <span><span class="sw" style="background:#f3c26b"></span>見つけた指文字の部分</span>
+        <span><span class="sw" style="background:#fae3b4"></span>前後に広げた分（1文字分ずつ）</span>
         <span><span class="sw" style="background:#4a7bd0"></span>切った文字（1文字）</span>
         <span><span class="sw" style="background:#2e9b4f"></span>指文字らしさ・指文字の状態の確率（線）</span>
         <span><span class="sw" style="background:#999"></span>3クラスの文字の確率（線）</span>
@@ -267,8 +268,10 @@ function draw() {
     const d = x.data;
     if (!d || !d.frames) continue;
     const X = i => i / d.frames * W;
-    g.fillStyle = '#f3c26b';
+    g.fillStyle = d.regions_found ? '#fae3b4' : '#f3c26b';      // 前後に広げた部分（薄い橙）
     for (const [a, b] of d.regions || []) g.fillRect(X(a), 0, X(b) - X(a), H * 0.3);
+    g.fillStyle = '#f3c26b';                                     // 見つけた部分（橙）
+    for (const [a, b] of d.regions_found || []) g.fillRect(X(a), 0, X(b) - X(a), H * 0.3);
     g.fillStyle = '#4a7bd0';
     d.segments.forEach(([a, b], k) => { g.fillRect(X(a) + 1, H * 0.35, Math.max(2, X(b) - X(a) - 2), H * 0.3); });
     const line = (arr, color) => {
