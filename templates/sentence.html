@@ -71,8 +71,8 @@
   .modal .box { background: #fff; border-radius: 10px; padding: 18px 20px; width: 900px; max-width: 96vw; max-height: 92vh; overflow-y: auto; }
   .field { margin-bottom: 9px; font-size: 12px; }
   .field label { display: block; font-size: 11px; color: #667; margin-bottom: 3px; }
-  #sModels label { display: inline-flex; align-items: center; gap: 4px; color: #222; font-size: 12px; margin: 0; }
-  #sModels input { width: auto; }
+  #sConds label, #sModels label { display: inline-flex; align-items: center; gap: 4px; color: #222; font-size: 12px; margin: 0; }
+  #sConds input, #sModels input { width: auto; }
   .field input, .field select { width: 100%; padding: 5px 7px; border: 1px solid #ccc; border-radius: 5px; font-size: 12px; }
   table { border-collapse: collapse; font-size: 12px; width: 100%; margin-bottom: 10px; }
   th, td { border: 1px solid #ddd; padding: 4px 6px; text-align: right; }
@@ -141,6 +141,7 @@
   <div class="field"><label>文章動画のフォルダ（1行に「呼び名 | パス」か パスだけ）</label>
     <textarea id="sDirs" rows="3" style="width:100%;font-size:12px;padding:5px"></textarea><div class="msg" id="sDirsOk"></div></div>
   <div class="field"><label>fingerspelling-segmentation-3class の場所</label><input id="sRepo"><div class="msg" id="sRepoOk"></div></div>
+  <div class="field"><label>使う切り方（いくつでも。既定は 左手＋指文字らしさ→3クラス だけ）</label><div id="sConds" style="display:flex;flex-wrap:wrap;gap:4px 14px"></div></div>
   <div class="field"><label>比べる3クラスのモデル（学習した条件。いくつでも。どれも選ばなければ c2_B）</label><div id="sModels" style="display:flex;flex-wrap:wrap;gap:4px 14px"></div></div>
   <div class="field"><label>Python（torch・mediapipe が入っているもの。空ならこのアプリと同じ）</label><input id="sPython"><div class="msg" id="sPyOk"></div></div>
   <div class="hint">選んだモデルごとに、3つの切り方の条件で切ります（モデルを足すと、次に開いた動画から足したモデルでも切ります。結果は条件・モデルごとに保存されます）</div>
@@ -419,6 +420,9 @@ async function openSettings() {
   document.getElementById('sRepoOk').textContent = d.ok.seg_repo ? '✓' : '✗ sentence.py が見つかりません（git pull してください）';
   document.getElementById('sPython').value = s.python;
   document.getElementById('sPyOk').textContent = d.ok.python ? '✓' : '✗';
+  const sc = s.conditions && s.conditions.length ? s.conditions : ['s_lh_loc3class'];
+  document.getElementById('sConds').innerHTML = Object.entries(CONDS).map(([k, t]) => `<label style="font-size:12px"><input type="checkbox" value="${esc(k)}"
+      ${sc.includes(k) ? 'checked' : ''}> ${esc(t)}</label>`).join('');
   const am = await api('/api/sentence/allmodels');
   document.getElementById('sModels').innerHTML = am.models.map(m => `<label style="font-size:12px"><input type="checkbox" value="${esc(m.key)}"
       ${(s.models || []).includes(m.key) ? 'checked' : ''}> ${esc(m.title || m.key)}（${esc(m.key)}）</label>`).join('') || '<span class="msg err">学習済みのモデルがありません</span>';
@@ -428,7 +432,8 @@ async function saveSettings() {
   const dirs = document.getElementById('sDirs').value.split('\n').map(l => l.trim()).filter(Boolean)
     .map(l => l.includes('|') ? {name: l.split('|')[0].trim(), path: l.split('|').slice(1).join('|').trim()} : {name: '', path: l});
   await put('/api/sentence/settings', {dirs, seg_repo: document.getElementById('sRepo').value,
-    models: [...document.querySelectorAll('#sModels input:checked')].map(x => x.value), python: document.getElementById('sPython').value});
+    models: [...document.querySelectorAll('#sModels input:checked')].map(x => x.value),
+    conditions: [...document.querySelectorAll('#sConds input:checked')].map(x => x.value), python: document.getElementById('sPython').value});
   closeModal('settingsModal');
   loadVideos();
   if (current) openVideo(current);

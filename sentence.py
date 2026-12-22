@@ -92,7 +92,7 @@ def default_settings():
     video_root = sc.find_character_repo().parent.parent / 'Fingerspelling' / 'Video'
     d = video_root / '単語分割' / '手話指文字動画実験001'
     return {'dirs': [{'name': d.name, 'path': str(d)}], 'seg_repo': str(find_seg_repo()),
-            'models': [], 'python': sys.executable}
+            'models': [], 'conditions': ['s_lh_loc3class'], 'python': sys.executable}
 
 
 def load_settings():
@@ -110,6 +110,8 @@ def save_settings(new):
     for k in ('seg_repo', 'python'):
         if k in new:
             s[k] = str(new[k]).strip()
+    if 'conditions' in new:
+        s['conditions'] = [c for c in new['conditions'] if c in CONDITIONS] or ['s_lh_loc3class']
     if 'models' in new:
         s['models'] = [str(m).strip() for m in new['models'] if str(m).strip()]
     s.pop('model', None)
@@ -240,7 +242,7 @@ def run_video(video, force=False, conditions=None, models=None):
     repo = Path(s['seg_repo']).expanduser()
     if not (repo / 'sentence.py').is_file():
         raise RuntimeError(f'fingerspelling-segmentation-3class が見つかりません: {repo}（⚙ 設定）')
-    conds = conditions or list(CONDITIONS)
+    conds = conditions or selected_conditions()
     models = models or selected_models()
     if not models:
         raise RuntimeError('3クラスの学習済みモデルがありません（3class で python train.py）')
@@ -303,7 +305,13 @@ def model_title(m):
 
 def run_keys():
     """比べる組み合わせ「切り方の条件|3クラスのモデル」（モデルごとに、切り方の条件を並べる）"""
-    return [f'{c}|{m}' for m in selected_models() for c in CONDITIONS]
+    return [f'{c}|{m}' for m in selected_models() for c in selected_conditions()]
+
+
+def selected_conditions():
+    """使う切り方（⚙設定。既定は 左手＋指文字らしさ→3クラス だけ）"""
+    cs = [c for c in load_settings().get('conditions') or [] if c in CONDITIONS]
+    return cs or ['s_lh_loc3class']
 
 
 def key_info(k):
