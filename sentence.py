@@ -36,8 +36,9 @@ EXP_TITLE = '手話文章中の指文字単語判別'
 EXP_CATEGORY = '6. 文章中判別'
 
 CONDITIONS = {'s_3class': '3クラスだけで切る', 's_loc3class': '指文字らしさ（手の位置）→3クラスで切る',
-              's_lh_loc3class': '左手＋指文字らしさ→3クラスで切る'}
-SHORT = {'s_3class': '3クラスだけ', 's_loc3class': '指文字らしさ→3クラス', 's_lh_loc3class': '左手＋指文字らしさ→3クラス'}
+              's_lh_loc3class': '左手＋指文字らしさ→3クラスで切る', 's_fsmodel3class': '指文字モデル→3クラスで切る'}
+SHORT = {'s_3class': '3クラスだけ', 's_loc3class': '指文字らしさ→3クラス', 's_lh_loc3class': '左手＋指文字らしさ→3クラス',
+         's_fsmodel3class': '指文字モデル→3クラス'}
 MODELS = {'unified': '統一モデル', 'existing': '既存（静止SVM＋動作指文字）'}
 # 目で見る判定（種類 → 選べる値。最初の値が「正しい」）
 JUDGES = {
@@ -92,7 +93,7 @@ def default_settings():
     video_root = sc.find_character_repo().parent.parent / 'Fingerspelling' / 'Video'
     d = video_root / '単語分割' / '手話指文字動画実験001'
     return {'dirs': [{'name': d.name, 'path': str(d)}], 'seg_repo': str(find_seg_repo()),
-            'models': [], 'conditions': ['s_lh_loc3class'], 'python': sys.executable}
+            'models': [], 'conditions': ['s_lh_loc3class', 's_fsmodel3class'], 'python': sys.executable}
 
 
 def load_settings():
@@ -311,7 +312,7 @@ def run_keys():
 def selected_conditions():
     """使う切り方（⚙設定。既定は 左手＋指文字らしさ→3クラス だけ）"""
     cs = [c for c in load_settings().get('conditions') or [] if c in CONDITIONS]
-    return cs or ['s_lh_loc3class']
+    return cs or ['s_lh_loc3class', 's_fsmodel3class']
 
 
 def key_info(k):
