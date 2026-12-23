@@ -122,6 +122,7 @@
         <span><span class="sw" style="background:#2e9b4f"></span>指文字らしさ・指文字の状態の確率（線）</span>
         <span><span class="sw" style="background:#999"></span>3クラスの文字の確率（線）</span>
         <span><span class="sw" style="background:#9b59b6"></span>両手の手話の状態の確率（線・左手の条件）</span>
+        <span><span class="sw" style="background:#2e9b4f;height:4px"></span>正解の指文字の区間（アノテーションがある映像）</span>
         <span>クリックでその場所へ</span>
       </div>
     </div>
@@ -284,6 +285,10 @@ function draw() {
     line(d.letter_prob, '#999');
     line(d.fs_prob, '#2e9b4f');
     line(d.two_hand_prob, '#9b59b6');
+    if (info && info.gt && !info.gt.auto) {                    // 正解の指文字の区間（いちばん下の緑）
+      g.fillStyle = '#2e9b4f';
+      for (const [a, b] of info.gt.intervals) g.fillRect(X(a), H - 4 * devicePixelRatio, Math.max(2, X(b + 1) - X(a)), 4 * devicePixelRatio);
+    }
     g.fillStyle = '#e74c3c'; g.fillRect(X(f), 0, 2 * devicePixelRatio, H);
   }
   document.getElementById('frameInfo').textContent = `フレーム ${f} / ${frames ? frames - 1 : '－'}`;
@@ -309,11 +314,21 @@ function cardHtml(c) {
              onclick="this.paused ? this.play() : this.pause()"></video>
       <div>${rec ? tags.filter(([m]) => rec[m]).map(([m, t]) => `<span class="rl" title="${esc((rec.top3 && rec.top3[m] && rec.top3[m][k] || []).map(y => y[0] + ' ' + Math.round(y[1] * 100) + '%').join('　'))}"><small>${t}</small>${esc(rec[m][k][0])}</span>`).join('') : ''}</div>
       <div>${cl.n}（${cl.seg[0]}〜${cl.seg[1] - 1}）</div></div>`).join('') + (x.clips && x.clips.length ? '' : '<div class="msg">切った文字はありません</div>') + '</div>';
+  h += detHtml(x);
   h += autoHtml(x);
   h += '<div class="judges">' + JKEYS.map(k => `<div>${esc(JUDGES[k].name)}</div><div>${JUDGES[k].values.map((v, i) =>
       `<button class="${x.judgments[k] === v ? 'on' + (i === 0 ? ' good' : '') : ''}" onclick="judge('${c}','${k}','${esc(v)}')">${esc(v)}</button>`).join('')}</div>`).join('') + '</div>';
   h += `<input class="memo" placeholder="メモ（どこを見落とした・どの手話を指文字とした など）" value="${esc(x.memo)}" onchange="saveMemo('${c}', this.value)">`;
   return h + '</div>';
+}
+function detHtml(x) {                  // 指文字の区間の正解（アノテーション）と、見つけた部分を自動で比べる
+  if (!info.gt || info.gt.auto) return '';
+  if (info.trained) return '<div class="auto msg">この映像は指文字モデルの学習に使ったので、自動の検証には入れません</div>';
+  const d = x.det;
+  if (!d) return '';
+  return `<div class="auto"><div class="row"><span class="lb">自動：指文字の部分</span>
+    <span class="msg">正解の区間 ${d.gt_found} / ${d.gt_regions} を見つけた ・ 見つけた区間 ${d.pred_hit} / ${d.pred_regions} が正解と重なる ・
+    フレームの F1 ${d.frame_f1}（適合率 ${d.frame_p}・再現率 ${d.frame_r}）</span></div></div>`;
 }
 function autoHtml(x) {
   const a = x.auto;
@@ -401,6 +416,14 @@ async function openSummary() {
     const a = s.auto;
     h += `<tr><td class="l">${esc(s.title)}</td><td>${a.videos}</td><td>${a.letters}</td><td>${a.clips}</td>` +
       Object.keys(MODELS).map(m => `<td><b>${a[m].found} / ${a[m].words}（${r(a[m].word_rate)}）</b></td><td>${r(a[m].sent_rate)}</td><td>${r(a[m].all_rate)}</td><td>${a[m].extra}</td>`).join('') + '</tr>';
+  }
+  h += '</table><table><tr><th class="l">条件（自動：指文字の部分。区間の正解がある映像）</th><th>文章</th><th>区間の再現率</th><th>区間の適合率</th><th>フレーム F1</th><th>適合率</th><th>再現率</th><th>学習に使ったので外した</th></tr>';
+  for (const s of d.summary) {
+    const t = s.det || {};
+    const pc = v => v === null || v === undefined ? '－' : Math.round(v * 100) + '%';
+    h += `<tr><td class="l">${esc(s.title)}</td><td>${t.videos || 0}</td>` + (t.videos ?
+      `<td><b>${t.gt_found} / ${t.gt_regions}（${pc(t.word_recall)}）</b></td><td>${t.pred_hit} / ${t.pred_regions}（${pc(t.region_precision)}）</td><td>${t.frame_f1}</td><td>${t.frame_p}</td><td>${t.frame_r}</td>`
+      : '<td>－</td><td>－</td><td>－</td><td>－</td><td>－</td>') + `<td>${t.trained_skipped || 0}</td></tr>`;
   }
   document.getElementById('sumBody').innerHTML = h + '</table>';
   document.getElementById('sumMsg').textContent = '';

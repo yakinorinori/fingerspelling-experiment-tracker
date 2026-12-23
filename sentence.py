@@ -339,8 +339,10 @@ def all_results():
 def video_info(video, words=None, all_=None):
     words = load_words() if words is None else words
     res, jud, memo = all_ or all_results()
+    gt = load_gt().get(str(resolve_video(video).resolve()))
     out = {'video': video, 'folder': video.partition('/')[0], 'words': words.get(video),
-           'conditions': {}, 'keys': [key_info(k) for k in run_keys()]}
+           'conditions': {}, 'keys': [key_info(k) for k in run_keys()],
+           'gt': gt, 'trained': bool(gt) and str(resolve_video(video).resolve()) in trained_videos()}
     for c in run_keys():
         r = res.get(video, {}).get(c)
         data = json.loads(r['data']) if r is not None and r['data'] else None
@@ -350,17 +352,145 @@ def video_info(video, words=None, all_=None):
             item['auto'] = auto_judge(data, out['words'])
         if data is not None:
             item['clips'] = [{'n': i + 1, 'seg': data['segments'][i]} for i in range(len(data.get('clips', [])))]
+        if data is not None and gt is not None and not gt['auto']:
+            item['det'] = detect_scores(data, gt)
         out['conditions'][c] = item
     return out
+
+
+# ---------------------------------------------------------------- 指文字の区間の正解（文章映像のアノテーション）で自動の検証
+_gt_cache = {'key': None, 'gt': {}}
+
+
+def annotation_path():
+    """Fingerspelling-word-division の文章のアノテーション（sentence_fs.json）"""
+    s = load_settings()
+    if s.get('fs_annotation') and Path(s['fs_annotation']).expanduser().is_file():
+        return Path(s['fs_annotation']).expanduser()
+    here = Path(__file__).resolve()
+    for parent in list(here.parents)[:5]:
+        for base in (parent, parent / 'Fingerspelling-repos'):
+            for name in ('Fingerspelling-word-division', 'fingerspelling-word-division'):
+                c = base / name / 'skeleton' / 'annotation_output' / 'sentence_fs.json'
+                if c.is_file():
+                    return c
+    return None
+
+
+def load_gt():
+    """
+    {動画のフルパス: {intervals, frames, auto}}：アノテーションで完了にした映像の指文字の区間
+    （音声に名前が無く自動で「指文字なし」にした映像は auto。検証には自分で付けた映像だけを使う）
+    """
+    ap = annotation_path()
+    if ap is None:
+        return {}
+    st = ap.parent / 'sentence_settings.json'
+    key = (str(ap), ap.stat().st_mtime, st.stat().st_mtime if st.exists() else 0)
+    if _gt_cache['key'] == key:
+        return _gt_cache['gt']
+    dirs = {}
+    if st.exists():
+        try:
+            dirs = {d['name']: Path(d['path']).expanduser() for d in json.loads(st.read_text(encoding='utf-8')).get('dirs', [])}
+        except (OSError, ValueError):
+            dirs = {}
+    gt = {}
+    for vid, d in json.loads(ap.read_text(encoding='utf-8')).items():
+        name, _, rel = vid.partition('/')
+        if not d.get('done') or name not in dirs:
+            continue
+        p = (dirs[name] / rel)
+        if p.is_file():
+            gt[str(p.resolve())] = {'intervals': d['intervals'], 'frames': d.get('frames'), 'auto': d.get('auto', '')}
+    _gt_cache.update(key=key, gt=gt)
+    return gt
+
+
+def trained_videos():
+    """指文字モデルの学習に使った文章映像（3class の models/fs/<条件>.json）→ 自動の検証から外す"""
+    d = Path(load_settings()['seg_repo']).expanduser() / 'models' / 'fs'
+    out = set()
+    for p in d.glob('*.json') if d.is_dir() else []:
+        try:
+            out |= set(json.loads(p.read_text(encoding='utf-8')).get('train_videos', []))
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def _runs(mask):
+    out, start = [], None
+    for i, m in enumerate(mask):
+        if m and start is None:
+            start = i
+        elif not m and start is not None:
+            out.append((start, i))
+            start = None
+    if start is not None:
+        out.append((start, len(mask)))
+    return out
+
+
+def detect_scores(data, gt):
+    """
+    見つけた指文字の部分（前後に広げる前）と正解の区間を比べる。
+      frame_p / frame_r / frame_f1  フレームごと / gt_found 正解の区間のうち見つけた区間と重なった数 /
+      pred_hit 見つけた区間のうち正解と重なった数
+    """
+    found = data.get('regions_found')
+    if found is None:
+        return None
+    T = int(data.get('frames') or gt.get('frames') or 0)
+    y = [0] * T
+    for a, b in gt['intervals']:
+        for t in range(max(0, a), min(T, b + 1)):
+            y[t] = 1
+    p = [0] * T
+    for a, b in found:
+        for t in range(max(0, a), min(T, b)):
+            p[t] = 1
+    tp = sum(1 for a, b in zip(y, p) if a and b)
+    npred, ntrue = sum(p), sum(y)
+    gr, pr = _runs(y), _runs(p)
+    ov = lambda u, v: u[0] < v[1] and v[0] < u[1]
+    pp, rr = tp / npred if npred else 0.0, tp / ntrue if ntrue else 0.0
+    return {'tp': tp, 'n_pred': npred, 'n_true': ntrue, 'gt_regions': len(gr), 'gt_found': sum(any(ov(g, q) for q in pr) for g in gr),
+            'pred_regions': len(pr), 'pred_hit': sum(any(ov(q, g) for g in gr) for q in pr),
+            'frame_p': round(pp, 3), 'frame_r': round(rr, 3), 'frame_f1': round(2 * pp * rr / (pp + rr), 3) if pp + rr else 0.0}
+
+
+def det_total(rows):
+    tp, npred, ntrue = sum(r['tp'] for r in rows), sum(r['n_pred'] for r in rows), sum(r['n_true'] for r in rows)
+    p, r = (tp / npred if npred else 0.0), (tp / ntrue if ntrue else 0.0)
+    g, gf = sum(x['gt_regions'] for x in rows), sum(x['gt_found'] for x in rows)
+    q, qh = sum(x['pred_regions'] for x in rows), sum(x['pred_hit'] for x in rows)
+    return {'videos': len(rows), 'frame_p': round(p, 3), 'frame_r': round(r, 3), 'frame_f1': round(2 * p * r / (p + r), 3) if p + r else 0.0,
+            'gt_regions': g, 'gt_found': gf, 'word_recall': round(gf / g, 3) if g else None,
+            'pred_regions': q, 'pred_hit': qh, 'region_precision': round(qh / q, 3) if q else None}
 
 
 # ---------------------------------------------------------------- 集計・表に反映
 def summary(folder=None):
     words = load_words()
     res, jud, _ = all_results()
+    gts, trained = load_gt(), trained_videos()
+    paths = {v: str(resolve_video(v).resolve()) for v in list_videos(folder)}
     out = []
     for c in run_keys():
         row = {**key_info(c), 'videos': 0, 'judge': {}, 'auto': {}}
+        det_rows, n_trained = [], 0
+        for v, p in paths.items():
+            r, g = res.get(v, {}).get(c), gts.get(p)
+            if r is None or not r['data'] or g is None or g['auto']:
+                continue
+            if p in trained:                                     # 学習に使った映像は検証に入れない
+                n_trained += 1
+                continue
+            sc = detect_scores(json.loads(r['data']), g)
+            if sc is not None:
+                det_rows.append(sc)
+        row['det'] = {**det_total(det_rows), 'trained_skipped': n_trained} if det_rows else {'videos': 0, 'trained_skipped': n_trained}
         for k, j in JUDGES.items():
             row['judge'][k] = {v: 0 for v in j['values']}
         tot = {m: {'words': 0, 'found': 0, 'sent_ok': 0, 'extra': 0, 'all_ok': 0} for m in MODELS}
@@ -420,6 +550,14 @@ def reflect():
                 sc.write_rows(cols, rows, f'{short} {j["name"]}',
                               {'サンプル数': n, '正認識': good, '誤認識': n - good, '認識率': round(100 * good / n, 1),
                                **{f'内訳 {v}': cnt[v] for v in j['values'][1:]}})
+                written += 1
+            dt = item.get('det') or {}
+            if dt.get('videos'):
+                sc.write_rows(cols, rows, f'{short} 自動 指文字の部分',
+                              {'サンプル数': dt['gt_regions'], '正認識': dt['gt_found'], '誤認識': dt['gt_regions'] - dt['gt_found'],
+                               '認識率': round(100 * dt['word_recall'], 1) if dt['word_recall'] is not None else None,
+                               '区間の適合率': round(100 * dt['region_precision'], 1) if dt['region_precision'] is not None else None,
+                               'フレームF1': dt['frame_f1'], '文章数': dt['videos']})
                 written += 1
             a = item['auto']
             if not a['videos']:
