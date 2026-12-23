@@ -112,7 +112,7 @@ def save_settings(new):
         if k in new:
             s[k] = str(new[k]).strip()
     if 'conditions' in new:
-        s['conditions'] = [c for c in new['conditions'] if c in CONDITIONS] or ['s_lh_loc3class']
+        s['conditions'] = [c for c in new['conditions'] if valid_cond(c)] or ['s_lh_loc3class']
     if 'models' in new:
         s['models'] = [str(m).strip() for m in new['models'] if str(m).strip()]
     s.pop('model', None)
@@ -267,7 +267,7 @@ def run_video(video, force=False, conditions=None, models=None):
     return item['errors']
 
 
-_models_cache = {'key': None, 'models': []}
+_models_cache = {'key': None, 'models': [], 'fs_models': []}
 
 
 def list_models(refresh=False):
@@ -277,15 +277,37 @@ def list_models(refresh=False):
     if not (repo / 'sentence.py').is_file():
         return []
     mdir = repo / 'models'
-    ck = (str(repo), max((p.stat().st_mtime for p in mdir.glob('*')), default=0) if mdir.is_dir() else 0)
+    ck = (str(repo), max((p.stat().st_mtime for p in list(mdir.glob('*')) + list(mdir.glob('fs/*'))), default=0) if mdir.is_dir() else 0)
     if refresh or _models_cache['key'] != ck:
         res = subprocess.run([s['python'] or sys.executable, '-W', 'ignore', str(repo / 'sentence.py'), '--list-models'],
                              cwd=str(repo), capture_output=True, text=True)
         try:
-            _models_cache.update(key=ck, models=json.loads(res.stdout.strip().splitlines()[-1])['models'])
+            out = json.loads(res.stdout.strip().splitlines()[-1])
+            _models_cache.update(key=ck, models=out['models'], fs_models=out.get('fs_models') or [])
         except (ValueError, IndexError, KeyError):
             return []
     return _models_cache['models']
+
+
+def fs_models(refresh=False):
+    """学習済みの 指文字／それ以外 のモデル [{key, title}]（3class の models/fs/）"""
+    list_models(refresh)
+    return _models_cache['fs_models']
+
+
+def valid_cond(c):
+    """切り方の条件か（s_fsmodel3class@<指文字モデル> も）"""
+    base, _, fs = str(c).partition('@')
+    return base in CONDITIONS and (not fs or base == 's_fsmodel3class')
+
+
+def cond_title(c, short=False):
+    base, _, fs = str(c).partition('@')
+    t = (SHORT if short else CONDITIONS).get(base, base)
+    if fs:
+        ft = next((x.get('title') or fs for x in fs_models() if x['key'] == fs), fs)
+        t += f'［{fs}］' if short else f'［{ft}］'
+    return t
 
 
 def selected_models():
@@ -311,14 +333,14 @@ def run_keys():
 
 def selected_conditions():
     """使う切り方（⚙設定。既定は 左手＋指文字らしさ→3クラス だけ）"""
-    cs = [c for c in load_settings().get('conditions') or [] if c in CONDITIONS]
+    cs = [c for c in load_settings().get('conditions') or [] if valid_cond(c)]
     return cs or ['s_lh_loc3class', 's_fsmodel3class']
 
 
 def key_info(k):
     c, _, m = k.partition('|')
-    return {'key': k, 'condition': c, 'model': m, 'cond_title': CONDITIONS.get(c, c), 'model_title': model_title(m),
-            'title': f'{CONDITIONS.get(c, c)}（{model_title(m)}）'}
+    return {'key': k, 'condition': c, 'model': m, 'cond_title': cond_title(c), 'model_title': model_title(m),
+            'title': f'{cond_title(c)}（{model_title(m)}）'}
 
 
 def all_results():
@@ -540,7 +562,7 @@ def reflect():
         cols, rows = json.loads(e['columns']), json.loads(e['rows'])
         written = 0
         for item in s:
-            short = f"{item['model']} {SHORT.get(item['condition'], item['condition'])}"
+            short = f"{item['model']} {cond_title(item['condition'], short=True)}"
             for k, j in JUDGES.items():
                 cnt = item['judge'][k]
                 n = sum(cnt.values())
@@ -722,7 +744,7 @@ def api_words():
 @bp.route('/api/sentence/judge', methods=['PUT'])
 def api_judge():
     d = request.json or {}
-    if str(d.get('condition', '')).partition('|')[0] not in CONDITIONS or d.get('kind') not in JUDGES:
+    if not valid_cond(str(d.get('condition', '')).partition('|')[0]) or d.get('kind') not in JUDGES:
         abort(400)
     with db() as con:
         if d.get('value'):
@@ -780,7 +802,7 @@ def api_summary():
 @bp.route('/api/sentence/allmodels')
 def api_allmodels():
     """⚙設定で選べる3クラスのモデルと、いま選んでいるもの"""
-    return jsonify({'models': list_models(refresh=True), 'selected': selected_models()})
+    return jsonify({'models': list_models(refresh=True), 'fs_models': fs_models(), 'selected': selected_models()})
 
 
 @bp.route('/api/sentence/reflect', methods=['POST'])
