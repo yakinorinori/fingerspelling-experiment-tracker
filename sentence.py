@@ -309,6 +309,8 @@ def run_video(video, force=False, conditions=None, models=None, letters=None):
     with _run_lock:
         res = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True)
     if res.returncode != 0:
+        if 'unrecognized arguments' in res.stderr:
+            raise RuntimeError(f'3クラスのリポジトリ（{repo}）が古いので、そこで git pull してください（{res.stderr.strip().splitlines()[-1]}）')
         raise RuntimeError(f'sentence.py が失敗しました: {res.stderr.strip()[-800:]}')
     item = json.loads(res.stdout.strip().splitlines()[-1])[0]
     now = datetime.now().isoformat(timespec='seconds')
