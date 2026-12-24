@@ -274,6 +274,19 @@ def need_run(r, letters):
     return False
 
 
+def load_data(r):
+    """
+    保存した結果。指文字モデルの条件で前後に広げていた前の結果は、作り直すまで広げる前の部分（濃いオレンジ）だけを見せる
+    （1文字ずつに切った結果は広げた部分で切ってあるので見せない）
+    """
+    if r is None or not r['data']:
+        return None
+    d = json.loads(r['data'])
+    if str(r['condition']).startswith('s_fsmodel3class') and d.get('margin') and d.get('regions_found') is not None:
+        d.update(regions=d['regions_found'], margin=0, stage='regions', segments=[], clips=[], recognized=None, stale=True)
+    return d
+
+
 def run_video(video, force=False, conditions=None, models=None, letters=None):
     """letters：1文字ずつに切って認識まで（None なら ⚙設定の stage）"""
     if letters is None:
@@ -440,7 +453,7 @@ def video_info(video, words=None, all_=None):
            'gt': gt, 'trained': bool(gt) and is_trained(resolve_video(video).resolve(), trained_videos())}
     for c in run_keys():
         r = res.get(video, {}).get(c)
-        data = json.loads(r['data']) if r is not None and r['data'] else None
+        data = load_data(r)
         item = {**key_info(c), 'error': r['error'] if r is not None else None, 'data': data,
                 'judgments': jud.get(video, {}).get(c, {}), 'memo': memo.get(video, {}).get(c, '')}
         if data is not None and out['words'] is not None and data.get('stage', 'letters') == 'letters':
@@ -627,7 +640,7 @@ def summary(folder=None):
             r = res.get(v, {}).get(c)
             if r is None or not r['data']:
                 continue
-            cur = {f'{a}-{b}' for a, b in json.loads(r['data']).get('regions', [])}
+            cur = {f'{a}-{b}' for a, b in load_data(r).get('regions', [])}
             js = {k: x for k, x in rj.get(v, {}).get(c, {}).items() if k in cur and x in reg['counts']}
             reg['regions'] += len(cur)
             if js:
@@ -644,7 +657,7 @@ def summary(folder=None):
             if is_trained(p, trained):                           # 学習に使った映像は検証に入れない
                 n_trained += 1
                 continue
-            sc = detect_scores(json.loads(r['data']), g)
+            sc = detect_scores(load_data(r), g)
             if sc is not None:
                 det_rows.append(sc)
         row['det'] = {**det_total(det_rows), 'trained_skipped': n_trained} if det_rows else {'videos': 0, 'trained_skipped': n_trained}
@@ -660,9 +673,9 @@ def summary(folder=None):
             for k, val in jud.get(v, {}).get(c, {}).items():
                 if k in row['judge'] and val in row['judge'][k]:
                     row['judge'][k][val] += 1
-            if words.get(v) is None or stage_of(r) == 'regions':
+            if words.get(v) is None or load_data(r).get('stage', 'letters') == 'regions':
                 continue
-            a = auto_judge(json.loads(r['data']), words[v])
+            a = auto_judge(load_data(r), words[v])
             n_auto += 1
             clips += a['clips']
             letters += a['letters']
