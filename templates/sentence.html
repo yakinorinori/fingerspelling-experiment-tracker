@@ -142,7 +142,10 @@
   <div class="field"><label>文章動画のフォルダ（1行に「呼び名 | パス」か パスだけ）</label>
     <textarea id="sDirs" rows="3" style="width:100%;font-size:12px;padding:5px"></textarea><div class="msg" id="sDirsOk"></div></div>
   <div class="field"><label>fingerspelling-segmentation-3class の場所</label><input id="sRepo"><div class="msg" id="sRepoOk"></div></div>
-  <div class="field"><label>使う切り方（いくつでも。既定は 左手＋指文字らしさ→3クラス と 指文字モデル→3クラス。［ ］つきは学習した指文字モデルを1つずつ選んで比べる）</label><div id="sConds" style="display:flex;flex-wrap:wrap;gap:4px 14px;max-height:30vh;overflow:auto"></div></div>
+  <div class="field"><label>使う切り方（いくつでも。既定は 左手＋指文字らしさ→3クラス と 指文字モデル→3クラス。［ ］つきは学習した指文字モデルを1つずつ選んで比べる）</label><div style="margin-bottom:4px"><button class="act secondary" type="button" onclick="pickFs('k_x')" style="font-size:11px;padding:2px 8px">比べる組を選ぶ（学習なし・k_all・x_base・x_P・x_C1・x_C3・x_all）</button>
+    <button class="act secondary" type="button" onclick="pickFs('all')" style="font-size:11px;padding:2px 8px">指文字モデルを全部</button>
+    <button class="act secondary" type="button" onclick="pickFs('none')" style="font-size:11px;padding:2px 8px">指文字モデルを外す</button></div>
+    <div id="sConds" style="display:flex;flex-wrap:wrap;gap:4px 14px;max-height:30vh;overflow:auto"></div></div>
   <div class="field"><label>比べる3クラスのモデル（学習した条件。いくつでも。どれも選ばなければ c2_B）</label><div id="sModels" style="display:flex;flex-wrap:wrap;gap:4px 14px"></div></div>
   <div class="field"><label>Python（torch・mediapipe が入っているもの。空ならこのアプリと同じ）</label><input id="sPython"><div class="msg" id="sPyOk"></div></div>
   <div class="hint">選んだモデルごとに、3つの切り方の条件で切ります（モデルを足すと、次に開いた動画から足したモデルでも切ります。結果は条件・モデルごとに保存されます）</div>
@@ -160,6 +163,8 @@
   <div style="text-align:right;margin-top:10px">
     <a class="act secondary" href="/api/sentence/export.csv" style="text-decoration:none">📄 動画ごとの結果をCSV</a>
     <button class="act" onclick="reflect()">📥 実験記録の表に反映</button>
+    <select id="fsRun" style="font-size:12px;max-width:200px"></select>
+    <button class="act secondary" onclick="importFsTrain()" title="train_fs.py の学習データでのスコアを、実験「指文字区間の検出モデル（学習データでのスコア）」の表に取り込む">📥 指文字モデルの学習結果を取り込む</button>
     <button class="act secondary" onclick="closeModal('summaryModal')">閉じる</button>
     <div class="msg" id="sumMsg"></div></div>
 </div></div>
@@ -427,7 +432,30 @@ async function openSummary() {
   }
   document.getElementById('sumBody').innerHTML = h + '</table>';
   document.getElementById('sumMsg').textContent = '';
+  loadFsRuns();
   document.getElementById('summaryModal').classList.add('show');
+}
+async function loadFsRuns() {
+  try {
+    const runs = await api('/api/sentence/fs_runs');
+    document.getElementById('fsRun').innerHTML = runs.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('') || '<option value="">学習結果なし</option>';
+  } catch (e) {}
+}
+async function importFsTrain() {
+  const m = document.getElementById('sumMsg');
+  try {
+    const r = await post('/api/sentence/import_fs_train', {run: document.getElementById('fsRun').value});
+    m.className = 'msg'; m.textContent = `${r.run} の ${r.rows} 行を実験「指文字区間の検出モデル（学習データでのスコア）」の表に書きました`;
+  } catch (e) { m.className = 'msg err'; m.textContent = e.message; }
+}
+function pickFs(mode) {
+  const pick = ['s_lh_loc3class', ...['k_all', 'x_base', 'x_P', 'x_C1', 'x_C3', 'x_all'].map(k => 's_fsmodel3class@' + k)];
+  document.querySelectorAll('#sConds input').forEach(x => {
+    const fs = x.value.includes('@');
+    if (mode === 'k_x') x.checked = pick.includes(x.value);
+    else if (mode === 'all') { if (fs) x.checked = true; }
+    else if (fs) x.checked = false;
+  });
 }
 async function reflect() {
   const m = document.getElementById('sumMsg');

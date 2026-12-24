@@ -805,6 +805,87 @@ def api_allmodels():
     return jsonify({'models': list_models(refresh=True), 'fs_models': fs_models(), 'selected': selected_models()})
 
 
+FS_TRAIN_TITLE = '指文字区間の検出モデル（学習データでのスコア）'
+FS_DATA_SHORT = {'自分で区間を付けた文章映像': '手で付けた文章', '自動で指文字なしの文章映像': '指文字なしの文章',
+                 '指文字の単語（3クラスの正解）': '単語', '交差検証': '交差検証'}
+
+
+def fs_runs():
+    """3class の results/fs_*（train_fs.py の結果。新しい順）"""
+    d = Path(load_settings()['seg_repo']).expanduser() / 'results'
+    return sorted((p for p in d.glob('fs_*') if (p / 'summary.csv').is_file()), reverse=True) if d.is_dir() else []
+
+
+def import_fs_train(run=None):
+    """
+    train_fs.py の summary.csv を実験「指文字区間の検出モデル（学習データでのスコア）」の表に書く（無ければ作る）
+      行＝<条件> <データ>。列＝動画数・フレームの適合率／再現率／F1・区間の再現率・区間の適合率・指文字と判定したフレーム
+    学習に使った動画でのスコアなので、学習が進んだかの確認用（モデルの良し悪しは 実験001 で見る）
+    """
+    runs = fs_runs()
+    path = next((p for p in runs if p.name == run), None) if run else (runs[0] if runs else None)
+    if path is None:
+        raise RuntimeError('train_fs.py の結果（results/fs_*/summary.csv）が見つかりません')
+    with open(path / 'summary.csv', encoding='utf-8-sig') as f:
+        recs = list(csv.DictReader(f))
+    if not recs:
+        raise RuntimeError(f'{path.name} の summary.csv が空です')
+
+    def num(v, pct=False):
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            return None
+        if x != x:
+            return None
+        return round(100 * x, 1) if pct else int(x) if x.is_integer() else x
+
+    now = datetime.now().isoformat(timespec='seconds')
+    with db() as con:
+        e = con.execute('SELECT * FROM experiments WHERE title=?', (FS_TRAIN_TITLE,)).fetchone()
+        if e is None:
+            con.execute('INSERT INTO experiments (title, category, description, status, class_count, columns, rows, notes, created_at, updated_at) '
+                        'VALUES (?,?,?,?,?,?,?,?,?,?)',
+                        (FS_TRAIN_TITLE, EXP_CATEGORY,
+                         '手話文章映像から指文字の区間を見つけるモデル（指文字／それ以外）を、入れるもの（確信度だけ・特徴量だけ・特徴量＋確信度）を変えて学習したときの、'
+                         '学習に使った動画でのスコア。学習が進んだかの確認用で、モデルの比較は「手話文章中の指文字単語判別」（実験001）で行う。',
+                         '実施中', None, '[]', '[]', '', now, now))
+            e = con.execute('SELECT * FROM experiments WHERE title=?', (FS_TRAIN_TITLE,)).fetchone()
+        cols, rows = json.loads(e['columns']), json.loads(e['rows'])
+        titles = {}
+        for r in recs:
+            data = re.sub(r'^学習データ：', '', r.get('data', ''))
+            titles[r['condition']] = r.get('title', '')
+            sc.write_rows(cols, rows, f"{r['condition']} {FS_DATA_SHORT.get(data, data)}",
+                          {'動画数': num(r.get('videos')), 'フレーム適合率': num(r.get('frame_p'), True),
+                           'フレーム再現率': num(r.get('frame_r'), True), 'フレームF1': num(r.get('frame_f1'), True),
+                           '区間の再現率': num(r.get('word_recall'), True), '区間の適合率': num(r.get('region_precision'), True),
+                           '指文字と判定したフレーム': num(r.get('pred_fs_frames'))})
+        note = (e['notes'] or '').rstrip()
+        stamp = (f"[学習結果を取り込み {datetime.now().isoformat(timespec='minutes')}] {path.name}。値は%。"
+                 + '　'.join(f'{k}＝{t}' for k, t in titles.items() if t))
+        if path.name not in note:                                    # 同じ結果を取り込み直したときは書き足さない
+            note = (note + '\n' if note else '') + stamp
+        con.execute('UPDATE experiments SET columns=?, rows=?, notes=?, updated_at=? WHERE id=?',
+                    (json.dumps(cols, ensure_ascii=False), json.dumps(rows, ensure_ascii=False), note, now, e['id']))
+        con.commit()
+        return e['id'], path.name, len(recs)
+
+
+@bp.route('/api/sentence/fs_runs')
+def api_fs_runs():
+    return jsonify([p.name for p in fs_runs()])
+
+
+@bp.route('/api/sentence/import_fs_train', methods=['POST'])
+def api_import_fs_train():
+    try:
+        i, name, n = import_fs_train((request.json or {}).get('run'))
+        return jsonify({'id': i, 'run': name, 'rows': n})
+    except RuntimeError as e:
+        return jsonify({'error': str(e)}), 400
+
+
 @bp.route('/api/sentence/reflect', methods=['POST'])
 def api_reflect():
     try:
