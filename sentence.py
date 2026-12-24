@@ -701,6 +701,8 @@ def summary(folder=None):
             r = res.get(v, {}).get(c)
             if r is None or not r['data']:
                 continue
+            if is_trained(p, trained):                           # 指文字モデルの学習に使った動画は数えない
+                continue
             regs = load_data(r).get('regions', [])
             g = gt_for(p, gts)
             js = region_values(regs, rj.get(v, {}).get(c, {}), gt_half_open(g) if g is not None and not g['auto'] else None)
@@ -734,6 +736,9 @@ def summary(folder=None):
             if r is None or not r['data']:
                 continue
             row['videos'] += 1
+            if is_trained(paths.get(v) or resolve_video(v).resolve(), trained):   # 指文字モデルの学習に使った動画は判定を数えない
+                row['trained_skipped_judge'] = row.get('trained_skipped_judge', 0) + 1
+                continue
             js, ja = judgments_of(jud.get(v, {}).get(c, {}), load_data(r), gt_for(paths.get(v) or resolve_video(v).resolve(), gts))
             row['judge_auto'] += len(ja)
             for k, val in js.items():
@@ -860,7 +865,7 @@ def api_videos():
     res, jud, _ = all_results()
     out = []
     keys = run_keys()
-    gts = load_gt()
+    gts, trained = load_gt(), trained_videos()
     for v in list_videos():
         g = gt_for(resolve_video(v).resolve(), gts)
         find = {}                                               # 「指文字の部分」（動画全体）が判定済みか（自動の判定も含む）
@@ -869,6 +874,7 @@ def api_videos():
             js, _ = judgments_of(jud.get(v, {}).get(c, {}), load_data(r), g)
             find[c] = 'find' in js
         out.append({'video': v, 'folder': v.partition('/')[0], 'words': words.get(v), 'find': find,
+                    'trained': bool(g) and is_trained(resolve_video(v).resolve(), trained),
                     'done': {c: len(jud.get(v, {}).get(c, {})) for c in keys},
                     'run': {c: c in res.get(v, {}) for c in keys}})
     return jsonify({'videos': out, 'folders': list(folders()), 'keys': [key_info(k) for k in keys]})
