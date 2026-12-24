@@ -222,6 +222,18 @@ def list_experiments():
     return jsonify([row_to_dict(r, full=False) for r in rows])
 
 
+@app.route('/summary')
+def summary_page():
+    """記録した実験すべてを見やすくまとめたページ（印刷・PDF 保存もできる）"""
+    return render_template('summary.html')
+
+
+@app.route('/api/summary_all')
+def summary_all():
+    rows = get_db().execute('SELECT * FROM experiments ORDER BY category, id').fetchall()
+    return jsonify([row_to_dict(r) for r in rows])
+
+
 @app.route('/api/experiments', methods=['POST'])
 def create_experiment():
     d = request.json or {}

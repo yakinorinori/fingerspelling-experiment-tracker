@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>実験のまとめ</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; background: #f4f6f8; color: #222; line-height: 1.55; }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 22px 20px 60px; }
+  header { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  h1 { font-size: 22px; }
+  .sub { font-size: 12px; color: #667; }
+  .tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+  .tools a, .tools button { font-size: 12px; padding: 5px 12px; border-radius: 6px; border: 1px solid #4a7bd0; background: #fff; color: #4a7bd0; cursor: pointer; text-decoration: none; }
+  .tools button.primary { background: #4a7bd0; color: #fff; }
+  .toc { background: #fff; border: 1px solid #dde2ea; border-radius: 10px; padding: 12px 16px; margin-bottom: 18px; font-size: 13px; }
+  .toc ol { padding-left: 20px; } .toc a { color: #2b5fb4; text-decoration: none; }
+  .toc .st { font-size: 11px; color: #889; margin-left: 6px; }
+  section.exp { background: #fff; border: 1px solid #dde2ea; border-radius: 12px; padding: 18px 20px; margin-bottom: 20px; break-inside: avoid-page; }
+  .exp h2 { font-size: 17px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .exp h2 .cat { font-size: 12px; color: #667; font-weight: normal; }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: #eef1f5; color: #556; font-weight: normal; }
+  .badge.done { background: #dff3e5; color: #1b6e2e; } .badge.run { background: #fff1d6; color: #8a5a00; }
+  .meta { font-size: 11px; color: #889; margin: 2px 0 8px; }
+  .desc { font-size: 13px; white-space: pre-wrap; margin-bottom: 10px; }
+  h3 { font-size: 13px; color: #334; margin: 14px 0 6px; padding-left: 8px; border-left: 3px solid #4a7bd0; }
+  .tblwrap { overflow-x: auto; }
+  table { border-collapse: collapse; font-size: 12.5px; min-width: 50%; }
+  th, td { border: 1px solid #dfe3ea; padding: 5px 10px; text-align: right; white-space: nowrap; }
+  th { background: #f3f5f9; font-weight: 600; text-align: center; }
+  td.l, th.l { text-align: left; white-space: normal; min-width: 180px; }
+  td.best { font-weight: 700; color: #1b6e2e; background: #eef8f1; }
+  .bars { margin: 8px 0 2px; font-size: 12px; }
+  .bar { display: grid; grid-template-columns: minmax(160px, 34%) 1fr 56px; gap: 8px; align-items: center; margin: 3px 0; }
+  .bar .lab { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #445; }
+  .bar .track { background: #eef1f5; border-radius: 4px; height: 14px; position: relative; }
+  .bar .fill { background: #4a7bd0; height: 100%; border-radius: 4px; }
+  .bar .fill.best { background: #2e9b4f; }
+  .bar .val { text-align: right; font-variant-numeric: tabular-nums; }
+  .notes { font-size: 12px; color: #445; white-space: pre-wrap; background: #f8f9fb; border-radius: 8px; padding: 8px 10px; margin-top: 10px; }
+  .empty { font-size: 12px; color: #99a; }
+  .hidden-note { font-size: 11px; color: #99a; margin-top: 4px; }
+  @media print {
+    body { background: #fff; } .tools, .noprint { display: none !important; }
+    section.exp { border: none; border-bottom: 1px solid #ccc; border-radius: 0; padding: 10px 0; }
+    .wrap { padding: 0; max-width: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>📘 実験のまとめ</h1>
+      <div class="sub" id="sub"></div>
+    </div>
+    <div class="tools">
+      <label><input type="checkbox" id="showAll" onchange="render()"> 全部の行・列を表示</label>
+      <label><input type="checkbox" id="showNotes" onchange="render()" checked> メモを表示</label>
+      <label><input type="checkbox" id="hideEmpty" onchange="render()" checked> 結果の無い実験を隠す</label>
+      <a href="/">← 実験記録</a>
+      <button class="primary" onclick="window.print()">🖨 印刷・PDF</button>
+    </div>
+  </header>
+  <div class="toc" id="toc"></div>
+  <div id="body"></div>
+</div>
+<script>
+let exps = [];
+// 隠した表・行（ブラウザが覚える）{ '実験id|表の名前': true, '実験id|表の名前|行': true }
+let hidden = {};
+try { hidden = JSON.parse(localStorage.getItem('summaryHidden') || '{}'); } catch (e) {}
+function toggleHide(k) { if (hidden[k]) delete hidden[k]; else hidden[k] = true; try { localStorage.setItem('summaryHidden', JSON.stringify(hidden)); } catch (e) {} render(); }
+function resetHide(id) { Object.keys(hidden).filter(k => k.startsWith(id + '|')).forEach(k => delete hidden[k]); try { localStorage.setItem('summaryHidden', JSON.stringify(hidden)); } catch (e) {} render(); }
+const hk = (...a) => a.join('|');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const num = v => { if (v === null || v === undefined || v === '') return NaN; const x = parseFloat(String(v).replace(/[%,]/g, '')); return x; };
+
+// 主要な値として棒グラフ・最良の強調に使う列（上から優先）。高いほど良い
+const MAIN = ['認識率', 'Accuracy', 'F1', 'フレームF1', '区間の再現率', '区間の適合率', '精度(%)', 'Precision', 'Recall', 'フレーム再現率', 'フレーム適合率'];
+// 主要な行だけのときに隠す列（内訳・件数）
+const minorCol = n => /^内訳/.test(n) || ['正認識', '誤認識', '未検出'].includes(n);
+const LOWER_BETTER = ['処理時間(s)', '余分'];
+
+async function load() {
+  exps = await (await fetch('/api/summary_all')).json();
+  render();
+}
+
+// 認識率（正認識 ÷ 分母に含める列の合計。実験記録の画面と同じ）
+function withRate(e) {
+  const names = e.columns.map(c => c.name);
+  const iOk = names.indexOf('正認識');
+  const cnt = e.columns.map((c, i) => c.count ? i : -1).filter(i => i >= 0);
+  const hasRate = iOk >= 0 && cnt.length && !names.includes('認識率');
+  const cols = hasRate ? [...names, '認識率'] : names;
+  const rows = e.rows.map(r => {
+    const vals = [...r.values];
+    while (vals.length < names.length) vals.push('');
+    if (hasRate) {
+      let den = 0, any = false;
+      cnt.forEach(i => { const v = num(vals[i]); if (!isNaN(v)) { den += v; any = true; } });
+      const ok = num(vals[iOk]);
+      vals.push(any && den > 0 && !isNaN(ok) ? (100 * ok / den).toFixed(1) : '');
+    }
+    return {label: r.label, values: vals};
+  });
+  return {cols, rows};
+}
+
+// 同じ列の組に値がある行をまとめて1つの表にする（一緒に書き込んだ結果どうし）。表の名前＝行の名前の共通の末尾
+function groups(cols, rows) {
+  const by = new Map();
+  rows.forEach(r => {
+    const key = r.values.map((v, i) => (v !== '' && v !== null) ? i : -1).filter(i => i >= 0).join(',');
+    if (!key) return;
+    if (!by.has(key)) by.set(key, []);
+    by.get(key).push(r);
+  });
+  return [...by.entries()].map(([key, rs]) => {
+    const idx = key.split(',').map(Number);
+    let title = '';
+    if (rs.length > 1) {
+      const ws = rs.map(r => r.label.split(' '));
+      const n = Math.min(...ws.map(w => w.length));
+      let k = 0;
+      while (k < n - 1 && ws.every(w => w[w.length - 1 - k] === ws[0][ws[0].length - 1 - k])) k++;
+      if (k) title = ws[0].slice(-k).join(' ');
+      rs = rs.map(r => ({...r, short: k ? r.label.split(' ').slice(0, -k).join(' ') : r.label}));
+    } else rs = rs.map(r => ({...r, short: r.label}));
+    return {title, idx, rows: rs};
+  });
+}
+
+function tableHtml(cols, g, all, eid) {
+  const gk = hk(eid, g.title || g.idx.join(','));
+  const rowsAll = g.rows;
+  g = {...g, rows: all ? g.rows : g.rows.filter(r => !hidden[hk(gk, r.label)])};
+  let idx = g.idx;
+  if (!all) idx = idx.filter(i => !minorCol(cols[i]) || !idx.some(j => cols[j] === '認識率'));
+  const mainI = MAIN.map(m => cols.indexOf(m)).find(i => i >= 0 && idx.includes(i));
+  // 列ごとの最良
+  const best = {};
+  idx.forEach(i => {
+    if (!(MAIN.includes(cols[i]) || LOWER_BETTER.includes(cols[i]))) return;
+    const vs = g.rows.map(r => num(r.values[i])).filter(v => !isNaN(v));
+    if (vs.length > 1) best[i] = LOWER_BETTER.includes(cols[i]) ? Math.min(...vs) : Math.max(...vs);
+  });
+  let h = `<h3>${esc(g.title || '結果')} <button class="noprint" style="font-size:10px;padding:1px 6px;margin-left:6px;border:1px solid #ccd;background:#fff;border-radius:6px;cursor:pointer" onclick="toggleHide('${esc(gk)}')">この表を隠す</button></h3>` +
+    '<div class="tblwrap"><table><tr><th class="l">条件</th>' +
+    idx.map(i => `<th>${esc(cols[i])}${MAIN.includes(cols[i]) && /率|F1|Accuracy|Precision|Recall|適合|再現/.test(cols[i]) ? '' : ''}</th>`).join('') + '</tr>';
+  g.rows.forEach(r => {
+    h += `<tr><td class="l">${esc(r.short)}${all ? '' : ` <span class="noprint" title="この行を隠す" style="cursor:pointer;color:#bbb;font-size:11px" onclick="toggleHide('${esc(hk(gk, r.label))}')">✕</span>`}</td>` + idx.map(i => {
+      const v = r.values[i], x = num(v);
+      return `<td class="${best[i] !== undefined && x === best[i] ? 'best' : ''}">${esc(v)}</td>`;
+    }).join('') + '</tr>';
+  });
+  h += '</table></div>';
+  const nh = rowsAll.length - g.rows.length;
+  if (nh) h += `<div class="hidden-note noprint">隠した行 ${nh}</div>`;
+  if (mainI !== undefined && g.rows.length > 1) {         // 主要な値の棒グラフ
+    const vs = g.rows.map(r => num(r.values[mainI]));
+    const max = Math.max(100, ...vs.filter(v => !isNaN(v)));
+    const unitPct = Math.max(...vs.filter(v => !isNaN(v))) > 1.0001;
+    const scale = unitPct ? max : 1;
+    h += `<div class="bars"><div class="hidden-note">${esc(cols[mainI])}</div>` + g.rows.map((r, k) => isNaN(vs[k]) ? '' :
+      `<div class="bar"><div class="lab" title="${esc(r.short)}">${esc(r.short)}</div><div class="track"><div class="fill ${vs[k] === best[mainI] ? 'best' : ''}" style="width:${Math.max(0, Math.min(100, 100 * vs[k] / scale))}%"></div></div><div class="val">${esc(r.values[mainI])}</div></div>`).join('') + '</div>';
+  }
+  return h;
+}
+
+function hasResult(e) { return e.rows.some(r => r.values.some(v => v !== '' && v !== null)); }
+
+function render() {
+  const all = document.getElementById('showAll').checked, notes = document.getElementById('showNotes').checked;
+  const hide = document.getElementById('hideEmpty').checked;
+  const list = exps.filter(e => !hide || hasResult(e));
+  document.getElementById('sub').textContent = `実験 ${list.length} 件（全 ${exps.length} 件）・${new Date().toLocaleString('ja-JP')} 時点`;
+  document.getElementById('toc').innerHTML = '<ol>' + list.map(e => `<li><a href="#e${e.id}">${esc(e.title)}</a><span class="st">${esc(e.category)}・${esc(e.status)}</span></li>`).join('') + '</ol>';
+  document.getElementById('body').innerHTML = list.map(e => {
+    const {cols, rows} = withRate(e);
+    const gs = groups(cols, rows);
+    const st = e.status === '完了' ? 'done' : e.status === '実施中' ? 'run' : '';
+    let h = `<section class="exp" id="e${e.id}"><h2>${esc(e.title)}<span class="cat">${esc(e.category)}</span><span class="badge ${st}">${esc(e.status)}</span></h2>
+      <div class="meta">${e.class_count ? `クラス数 ${e.class_count}・` : ''}更新 ${esc((e.updated_at || '').replace('T', ' '))}</div>`;
+    if (e.description) h += `<div class="desc">${esc(e.description)}</div>`;
+    const shown = all ? gs : gs.filter(g => !hidden[hk(e.id, g.title || g.idx.join(','))]);
+    h += shown.length ? shown.map(g => tableHtml(cols, g, all, e.id)).join('') : `<div class="empty">${gs.length ? '表はすべて隠しています' : '結果はまだありません'}</div>`;
+    const nHid = Object.keys(hidden).filter(k => k.startsWith(e.id + '|')).length;
+    if (!all && nHid) h += `<div class="hidden-note noprint">隠した表・行 ${nHid}　<a href="javascript:resetHide(${e.id})">全部戻す</a></div>`;
+    if (!all && gs.some(g => g.idx.some(i => minorCol(cols[i])))) h += '<div class="hidden-note noprint">内訳・件数の列は隠しています（「全部の行・列を表示」で出る）</div>';
+    if (notes && e.notes) h += `<div class="notes">${esc(e.notes)}</div>`;
+    return h + '</section>';
+  }).join('');
+}
+load();
+</script>
+</body>
+</html>
