@@ -361,10 +361,10 @@ def all_results():
 def video_info(video, words=None, all_=None):
     words = load_words() if words is None else words
     res, jud, memo = all_ or all_results()
-    gt = load_gt().get(str(resolve_video(video).resolve()))
+    gt = gt_for(resolve_video(video).resolve())
     out = {'video': video, 'folder': video.partition('/')[0], 'words': words.get(video),
            'conditions': {}, 'keys': [key_info(k) for k in run_keys()],
-           'gt': gt, 'trained': bool(gt) and str(resolve_video(video).resolve()) in trained_videos()}
+           'gt': gt, 'trained': bool(gt) and is_trained(resolve_video(video).resolve(), trained_videos())}
     for c in run_keys():
         r = res.get(video, {}).get(c)
         data = json.loads(r['data']) if r is not None and r['data'] else None
@@ -417,6 +417,13 @@ def load_gt():
             dirs = {d['name']: Path(d['path']).expanduser() for d in json.loads(st.read_text(encoding='utf-8')).get('dirs', [])}
         except (OSError, ValueError):
             dirs = {}
+    if not dirs:                                   # アノテーションの画面で⚙設定を保存していない＝画面の既定（sign_scene_movie）
+        for parent in list(ap.parents)[:6]:
+            c = next((c for c in (parent / 'Fingerspelling' / 'Video' / 'sign_scene_movie', parent / 'Video' / 'sign_scene_movie')
+                      if c.is_dir()), None)
+            if c is not None:
+                dirs = {c.name: c}
+                break
     gt = {}
     for vid, d in json.loads(ap.read_text(encoding='utf-8')).items():
         name, _, rel = vid.partition('/')
@@ -429,16 +436,35 @@ def load_gt():
     return gt
 
 
+def gt_for(path, gts=None):
+    """
+    動画の正解の指文字区間。同じ動画をアノテーションと実験で別の場所から開いていても引けるように、
+    フルパスで無ければ「フォルダ名/ファイル名」が1つだけ一致するもので引く
+    """
+    gts = load_gt() if gts is None else gts
+    p = Path(path)
+    if str(p) in gts:
+        return gts[str(p)]
+    tail = (p.parent.name, p.name)
+    hits = [g for k, g in gts.items() if (Path(k).parent.name, Path(k).name) == tail]
+    return hits[0] if len(hits) == 1 else None
+
+
 def trained_videos():
     """指文字モデルの学習に使った文章映像（3class の models/fs/<条件>.json）→ 自動の検証から外す"""
     d = Path(load_settings()['seg_repo']).expanduser() / 'models' / 'fs'
     out = set()
     for p in d.glob('*.json') if d.is_dir() else []:
         try:
-            out |= set(json.loads(p.read_text(encoding='utf-8')).get('train_videos', []))
+            out |= {str(Path(v)) for v in json.loads(p.read_text(encoding='utf-8')).get('train_videos', [])}
         except (OSError, ValueError):
             pass
-    return out
+    return out | {f'{Path(v).parent.name}/{Path(v).name}' for v in out}     # 別の場所から開いていても「フォルダ名/ファイル名」で引く
+
+
+def is_trained(path, trained):
+    p = Path(path)
+    return str(p) in trained or f'{p.parent.name}/{p.name}' in trained
 
 
 def _runs(mask):
@@ -503,10 +529,10 @@ def summary(folder=None):
         row = {**key_info(c), 'videos': 0, 'judge': {}, 'auto': {}}
         det_rows, n_trained = [], 0
         for v, p in paths.items():
-            r, g = res.get(v, {}).get(c), gts.get(p)
+            r, g = res.get(v, {}).get(c), gt_for(p, gts)
             if r is None or not r['data'] or g is None or g['auto']:
                 continue
-            if p in trained:                                     # 学習に使った映像は検証に入れない
+            if is_trained(p, trained):                           # 学習に使った映像は検証に入れない
                 n_trained += 1
                 continue
             sc = detect_scores(json.loads(r['data']), g)
@@ -664,7 +690,9 @@ class Prefetch:
         self.focus = None
         self.paused = False
         self.failed = set()          # 失敗した（動画, 組み合わせの並び）。同じなら繰り返さない
-        self.state = {'running': False, 'done': 0, 'total': 0, 'current': '', 'errors': 0, 'last_error': ''}
+        self.state = {'running': False, 'done': 0, 'total': 0, 'current': '', 'errors': 0, 'last_error': '',
+                      'gt_total': 0, 'gt_done': 0, 'reflected': '', 'reflect_error': ''}
+        self._reflected_sig = None
         self._thread = None
         self._wake = threading.Event()
 
@@ -691,9 +719,17 @@ class Prefetch:
                 if focus in vids:
                     i = vids.index(focus)
                     vids = vids[i:] + vids[:i]
+                gts = load_gt()
+                has_gt = {v for v in vids if (g := gt_for(resolve_video(v).resolve(), gts)) is not None and not g['auto']}
+                rest = [v for v in vids if v != focus]      # 開いた動画の次は、正解の区間がある動画から先に
+                vids = ([focus] if focus in vids else []) + [v for v in rest if v in has_gt] + [v for v in rest if v not in has_gt]
                 res, _, _ = all_results()
                 pending = [v for v in vids if any(k not in res.get(v, {}) for k in keys) and (v, keys) not in self.failed]
-                self.state.update(total=len(vids), done=len(vids) - len(pending), running=bool(pending))
+                self.state.update(total=len(vids), done=len(vids) - len(pending), running=bool(pending),
+                                  gt_total=len(has_gt), gt_done=len([v for v in has_gt if v not in pending]))
+                gt_pending = [v for v in pending if v in has_gt]
+                if not gt_pending:                          # 正解の区間がある動画が全部済んだら、表に自動で反映
+                    self._auto_reflect(keys, res)
                 if not pending:
                     self.state['current'] = ''
                     self._wake.wait(30)
@@ -714,6 +750,26 @@ class Prefetch:
             except Exception as e:
                 self.state['last_error'] = f'{type(e).__name__}: {e}'
                 time.sleep(10)
+
+
+    def _auto_reflect(self, keys, res):
+        """結果が変わったときだけ、実験「手話文章中の指文字単語判別」の表に書く（⚙設定 auto_reflect。既定は書く）"""
+        if not load_settings().get('auto_reflect', True):
+            return
+        sig = (keys, sum(len(x) for x in res.values()), annotation_mtime())
+        if sig == self._reflected_sig:
+            return
+        self._reflected_sig = sig
+        try:
+            reflect()
+            self.state.update(reflected=datetime.now().isoformat(timespec='minutes'), reflect_error='')
+        except Exception as e:
+            self.state['reflect_error'] = str(e)
+
+
+def annotation_mtime():
+    ap = annotation_path()
+    return ap.stat().st_mtime if ap else 0
 
 
 prefetch = Prefetch()
