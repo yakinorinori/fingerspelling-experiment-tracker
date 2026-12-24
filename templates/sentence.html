@@ -391,7 +391,7 @@ function regionsHtml(c, x) {           // 見つけた部分ごとに ▶ 再生
     h += `<div class="rrow">${rangeVideo(r.a, r.b, `rg_${c}_${i}`)}<button class="play" onclick="playRange(${r.a}, ${r.b})">▶ 部分 ${i + 1}</button>
       <span class="tm">${r.a}〜${r.b - 1}（${t(r.a)}〜${t(r.b)}秒）</span>` +
       (r.auto ? `<span class="badge ${r.auto === RVALS[0] ? 'ok' : 'ng'}" title="正解の区間からの目安（手話が多すぎるかは目で見る）">正解から：${esc(r.auto)}</span>` : '') +
-      '<span class="msg">判定</span>' + RVALS.map((v, k) => `<button class="rb ${r.value === v ? 'on' + (k === 0 ? ' good' : '') : ''}" onclick="regionJudge('${c}', ${r.a}, ${r.b}, '${esc(v)}')">${k === 0 ? '正検出：' : '誤検出：'}${esc(v)}</button>`).join('') + '</div>';
+      `<span class="msg">判定${r.value_auto ? '（自動）' : ''}</span>` + RVALS.map((v, k) => `<button class="rb ${r.value === v ? 'on' + (k === 0 ? ' good' : '') : ''}" onclick="regionJudge('${c}', ${r.a}, ${r.b}, '${esc(v)}')">${k === 0 ? '正検出：' : '誤検出：'}${esc(v)}</button>`).join('') + '</div>';
   });
   if (x.gt_regions && x.gt_regions.length) {
     h += '<div class="rrow"><span class="msg">正解の区間：</span>' + x.gt_regions.map((g, i) =>
@@ -401,7 +401,7 @@ function regionsHtml(c, x) {           // 見つけた部分ごとに ▶ 再生
 }
 async function regionJudge(c, a, b, v) {
   const r = (info.conditions[c].regions || []).find(r => r.a === a && r.b === b);
-  info = await put('/api/sentence/region_judge', {video: current, condition: c, a, b, value: r && r.value === v ? '' : v});
+  info = await put('/api/sentence/region_judge', {video: current, condition: c, a, b, value: r && r.value === v && !r.value_auto ? '' : v});
   render();
 }
 async function cutLetters() {
@@ -507,7 +507,7 @@ async function openSummary() {
     '<th>自動：全部入って切れた部分</th><th>自動：正解の区間が全部入った</th></tr>';
   for (const s of d.summary) {
     const g = s.region_judge || {counts: {}}, t = s.det || {};
-    h += `<tr><td class="l">${esc(s.title)}</td><td>${g.videos || 0}</td><td>${g.judged || 0} / ${g.regions || 0}</td>` +
+    h += `<tr><td class="l">${esc(s.title)}</td><td>${g.videos || 0}</td><td>${g.judged || 0} / ${g.regions || 0}（${g.auto || 0}）</td>` +
       RVALS.map((v, i) => `<td>${i === 0 ? '<b>' : ''}${pct(g.counts[v] || 0, g.judged)}${i === 0 ? '</b>' : ''}</td>`).join('') +
       (t.videos ? `<td><b>${t.cut_ok} / ${t.cut_regions}（${pc0(t.cut_ok_rate)}）</b></td><td>${t.gt_contained} / ${t.gt_regions}（${pc0(t.contain_rate)}）</td>` : '<td>－</td><td>－</td>') + '</tr>';
   }

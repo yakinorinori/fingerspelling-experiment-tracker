@@ -432,6 +432,21 @@ def gt_half_open(gt):
     return [(int(x), int(y) + 1) for x, y, *_ in gt['intervals']]
 
 
+def region_values(regs, stored, gi):
+    """
+    部分ごとの判定。目で見てつけた判定があればそれ、無くて正解の区間から「全部入っている」とわかる部分は自動で 正検出：全部入っている
+    （自動の判定も、ボタンを押せば目で見た判定に変えられる）。{'a-b': (値, 自動か)}
+    """
+    out = {}
+    for a, b in regs:
+        k = f'{a}-{b}'
+        if stored.get(k) in REGION_VALUES:
+            out[k] = (stored[k], False)
+        elif gi is not None and region_auto(a, b, gi) == REGION_VALUES[0]:
+            out[k] = (REGION_VALUES[0], True)
+    return out
+
+
 def region_auto(a, b, gi):
     """
     正解の区間からわかる判定の目安（手話が多すぎるかは目で見る）:
@@ -467,7 +482,9 @@ def video_info(video, words=None, all_=None):
             rjv = rj.get(video, {}).get(c, {})
             gi = gt_half_open(gt) if gt and not gt['auto'] else None
             regs = data.get('regions', [])
-            item['regions'] = [{'a': a, 'b': b, 'value': rjv.get(f'{a}-{b}', ''),
+            vals = region_values(regs, rjv, gi)
+            item['regions'] = [{'a': a, 'b': b, 'value': vals.get(f'{a}-{b}', ('', False))[0],
+                                'value_auto': vals.get(f'{a}-{b}', ('', False))[1],
                                 'auto': None if gi is None else region_auto(a, b, gi)} for a, b in regs]
             if gi is not None:                                # 正解の区間ごとに、切った部分にすべて入ったか
                 item['gt_regions'] = [{'a': x, 'b': y, 'state': '入っている' if any(a <= x and y <= b for a, b in regs)
@@ -635,19 +652,21 @@ def summary(folder=None):
     out = []
     for c in run_keys():
         row = {**key_info(c), 'videos': 0, 'judge': {}, 'auto': {}}
-        reg = {'counts': {x: 0 for x in REGION_VALUES}, 'regions': 0, 'judged': 0, 'videos': 0}
-        for v in paths:                                          # 見つけた部分ごとの目で見た判定（今の部分だけ数える）
+        reg = {'counts': {x: 0 for x in REGION_VALUES}, 'regions': 0, 'judged': 0, 'videos': 0, 'auto': 0}
+        for v, p in paths.items():                               # 見つけた部分ごとの判定（今の部分だけ。正解から全部入っているとわかる部分は自動）
             r = res.get(v, {}).get(c)
             if r is None or not r['data']:
                 continue
-            cur = {f'{a}-{b}' for a, b in load_data(r).get('regions', [])}
-            js = {k: x for k, x in rj.get(v, {}).get(c, {}).items() if k in cur and x in reg['counts']}
-            reg['regions'] += len(cur)
+            regs = load_data(r).get('regions', [])
+            g = gt_for(p, gts)
+            js = region_values(regs, rj.get(v, {}).get(c, {}), gt_half_open(g) if g is not None and not g['auto'] else None)
+            reg['regions'] += len(regs)
             if js:
                 reg['videos'] += 1
                 reg['judged'] += len(js)
-                for x in js.values():
+                for x, auto in js.values():
                     reg['counts'][x] += 1
+                    reg['auto'] += auto
         row['region_judge'] = reg
         det_rows, n_trained = [], 0
         for v, p in paths.items():
@@ -726,7 +745,8 @@ def reflect():
                 n, good = rg['judged'], rg['counts'][REGION_VALUES[0]]
                 sc.write_rows(cols, rows, f'{short} 見つけた部分ごと',
                               {'サンプル数': n, '正認識': good, '誤認識': n - good, '認識率': round(100 * good / n, 1),
-                               **{f'内訳 {x}': rg['counts'][x] for x in REGION_VALUES[1:]}, '文章数': rg['videos']})
+                               **{f'内訳 {x}': rg['counts'][x] for x in REGION_VALUES[1:]}, '正解から自動で正検出': rg.get('auto', 0),
+                               '文章数': rg['videos']})
                 written += 1
             dt = item.get('det') or {}
             if dt.get('videos'):
