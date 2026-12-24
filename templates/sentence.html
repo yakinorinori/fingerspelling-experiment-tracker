@@ -167,7 +167,8 @@
 <div class="modal" id="summaryModal"><div class="box">
   <h3 style="margin-bottom:10px">📊 集計（<span id="sumFolder"></span>）</h3>
   <div id="sumBody"></div>
-  <div class="hint">目で見た判定：いちばん左の値が「正しい」。自動：正解の単語ごとに、認識した並びの中に続けて読めたか（小さい文字は普通の文字。
+  <div class="hint">見つけた部分ごと：正検出＝指文字が全部入っている。誤検出＝文字が欠けている・指文字がない・手話が多すぎる。
+    自動（正解の区間から）：全部入って切れた部分＝重なる正解の区間がすべて入っている部分（手話が多すぎるかは目で見る）。<br>目で見た判定：いちばん左の値が「正しい」。自動：正解の単語ごとに、認識した並びの中に続けて読めたか（小さい文字は普通の文字。
     既存は区間ごとに静止SVMか動作指文字のどちらかを選べる）。文章 ○ ＝ その文章の単語がすべて読めた。
     全部 ○ ＝ すべて読めて余分な区間も無い。余分 ＝ 単語に使われなかった区間の数</div>
   <div style="text-align:right;margin-top:10px">
@@ -363,12 +364,12 @@ function regionsHtml(c, x) {           // 見つけた部分ごとに ▶ 再生
   (x.regions || []).forEach((r, i) => {
     h += `<div class="rrow"><button class="play" onclick="playRange(${r.a}, ${r.b})">▶ 部分 ${i + 1}</button>
       <span class="tm">${r.a}〜${r.b - 1}（${t(r.a)}〜${t(r.b)}秒）</span>` +
-      (r.gt === null ? '' : `<span class="badge ${r.gt ? 'ok' : 'ng'}" title="正解の区間と重なるか">${r.gt ? '正解と重なる' : '正解と重ならない'}</span>`) +
-      RVALS.map((v, k) => `<button class="rb ${r.value === v ? 'on' + (k === 0 ? ' good' : '') : ''}" onclick="regionJudge('${c}', ${r.a}, ${r.b}, '${esc(v)}')">${esc(v)}</button>`).join('') + '</div>';
+      (r.auto ? `<span class="badge ${r.auto === RVALS[0] ? 'ok' : 'ng'}" title="正解の区間からの目安（手話が多すぎるかは目で見る）">正解から：${esc(r.auto)}</span>` : '') +
+      '<span class="msg">判定</span>' + RVALS.map((v, k) => `<button class="rb ${r.value === v ? 'on' + (k === 0 ? ' good' : '') : ''}" onclick="regionJudge('${c}', ${r.a}, ${r.b}, '${esc(v)}')">${k === 0 ? '正検出：' : '誤検出：'}${esc(v)}</button>`).join('') + '</div>';
   });
   if (x.gt_regions && x.gt_regions.length) {
     h += '<div class="rrow"><span class="msg">正解の区間：</span>' + x.gt_regions.map((g, i) =>
-      `<button class="play gt" onclick="playRange(${g.a}, ${g.b})" title="${g.a}〜${g.b - 1}">▶ ${i + 1}</button><span class="badge ${g.found ? 'ok' : 'ng'}">${g.found ? '見つけた' : '見落とし'}</span>`).join(' ') + '</div>';
+      `<button class="play gt" onclick="playRange(${g.a}, ${g.b})" title="${g.a}〜${g.b - 1}">▶ ${i + 1}</button><span class="badge ${g.state === '入っている' ? 'ok' : 'ng'}">${esc(g.state)}</span>`).join(' ') + '</div>';
   }
   return h + '</div>';
 }
@@ -474,7 +475,17 @@ async function openSummary() {
   document.getElementById('sumFolder').textContent = folderSel || 'すべてのフォルダ';
   const pct = (a, n) => n ? `${a}（${Math.round(100 * a / n)}%）` : '－';
   const r = v => v === null || v === undefined ? '－' : v + '%';
-  let h = '<table><tr><th class="l">条件</th><th>切った動画</th>' + JKEYS.map(k => `<th colspan="${JUDGES[k].values.length}">${esc(JUDGES[k].name)}</th>`).join('') + '</tr>';
+  const pc0 = v => v === null || v === undefined ? '－' : Math.round(v * 100) + '%';
+  let h = '<table><tr><th class="l">条件（見つけた部分ごと）</th><th>文章</th><th>判定した部分</th>' +
+    RVALS.map((v, i) => `<th>${i === 0 ? '正検出：' : '誤検出：'}${esc(v)}</th>`).join('') +
+    '<th>自動：全部入って切れた部分</th><th>自動：正解の区間が全部入った</th></tr>';
+  for (const s of d.summary) {
+    const g = s.region_judge || {counts: {}}, t = s.det || {};
+    h += `<tr><td class="l">${esc(s.title)}</td><td>${g.videos || 0}</td><td>${g.judged || 0} / ${g.regions || 0}</td>` +
+      RVALS.map((v, i) => `<td>${i === 0 ? '<b>' : ''}${pct(g.counts[v] || 0, g.judged)}${i === 0 ? '</b>' : ''}</td>`).join('') +
+      (t.videos ? `<td><b>${t.cut_ok} / ${t.cut_regions}（${pc0(t.cut_ok_rate)}）</b></td><td>${t.gt_contained} / ${t.gt_regions}（${pc0(t.contain_rate)}）</td>` : '<td>－</td><td>－</td>') + '</tr>';
+  }
+  h += '</table><table><tr><th class="l">条件</th><th>切った動画</th>' + JKEYS.map(k => `<th colspan="${JUDGES[k].values.length}">${esc(JUDGES[k].name)}</th>`).join('') + '</tr>';
   h += '<tr><th></th><th></th>' + JKEYS.map(k => JUDGES[k].values.map(v => `<th>${esc(v)}</th>`).join('')).join('') + '</tr>';
   for (const s of d.summary) {
     h += `<tr><td class="l">${esc(s.title)}</td><td>${s.videos}</td>` + JKEYS.map(k => {

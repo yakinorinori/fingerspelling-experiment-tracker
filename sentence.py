@@ -48,7 +48,9 @@ JUDGES = {
     'rec_existing': {'name': '認識（既存）', 'values': ['合っている', '一部合っている', '間違い']},
 }
 # 見つけた部分ごとの判定（最初の値が「正しい」）。見落としは正解の区間から自動で数える
-REGION_VALUES = ['合っている', '短い', '長い', 'ずれた', '指文字じゃない']
+#   正検出＝指文字（単語の文字）が全部入っている。誤検出＝1文字でも欠けている・入り切っていない／指文字が1文字もない／
+#   手話が多く入りすぎて遷移の区間と分けにくい
+REGION_VALUES = ['全部入っている', '文字が欠けている', '指文字がない', '手話が多すぎる']
 STAGES = {'regions': '指文字の部分を見つけるだけ', 'letters': '1文字ずつに切って認識まで'}
 
 SCHEMA = """
@@ -260,8 +262,16 @@ def stage_of(r):
 
 
 def need_run(r, letters):
-    """まだ切っていない（失敗も済みとみなす）か、1文字ずつに切る設定なのに部分を見つけただけ"""
-    return r is None or (letters and stage_of(r) == 'regions')
+    """
+    まだ切っていない（失敗も済みとみなす）か、1文字ずつに切る設定なのに部分を見つけただけか、
+    指文字モデルの条件なのに前後に広げていた前の結果
+    """
+    if r is None or (letters and stage_of(r) == 'regions'):
+        return True
+    if str(r['condition']).startswith('s_fsmodel3class') and r['data']:
+        m = re.search(r'"margin": (\d+)', r['data'])
+        return bool(m and int(m.group(1)) > 0)
+    return False
 
 
 def run_video(video, force=False, conditions=None, models=None, letters=None):
@@ -404,6 +414,22 @@ def overlaps(a, b, ivs):
     return any(min(b, int(y)) > max(a, int(x)) for x, y in ivs)
 
 
+def gt_half_open(gt):
+    """アノテーションの区間 [a, b]（b を含む）→ [a, b+1)"""
+    return [(int(x), int(y) + 1) for x, y, *_ in gt['intervals']]
+
+
+def region_auto(a, b, gi):
+    """
+    正解の区間からわかる判定の目安（手話が多すぎるかは目で見る）:
+      重なる正解の区間が無い → 指文字がない / 重なる正解の区間がすべてこの部分に入っている → 全部入っている / それ以外 → 文字が欠けている
+    """
+    hit = [(x, y) for x, y in gi if min(b, y) > max(a, x)]
+    if not hit:
+        return '指文字がない'
+    return '全部入っている' if all(a <= x and y <= b for x, y in hit) else '文字が欠けている'
+
+
 def video_info(video, words=None, all_=None):
     words = load_words() if words is None else words
     res, jud, memo = all_ or all_results()
@@ -426,11 +452,13 @@ def video_info(video, words=None, all_=None):
         if data is not None:
             item['stage'] = data.get('stage', 'letters')
             rjv = rj.get(video, {}).get(c, {})
-            gi = [iv[:2] for iv in (gt or {}).get('intervals', [])] if gt and not gt['auto'] else None
+            gi = gt_half_open(gt) if gt and not gt['auto'] else None
+            regs = data.get('regions', [])
             item['regions'] = [{'a': a, 'b': b, 'value': rjv.get(f'{a}-{b}', ''),
-                                'gt': None if gi is None else overlaps(a, b, gi)} for a, b in data.get('regions', [])]
-            if gi is not None:                                # 正解の区間ごとに、見つけた部分と重なったか
-                item['gt_regions'] = [{'a': int(x), 'b': int(y), 'found': overlaps(int(x), int(y), data.get('regions', []))} for x, y in gi]
+                                'auto': None if gi is None else region_auto(a, b, gi)} for a, b in regs]
+            if gi is not None:                                # 正解の区間ごとに、切った部分にすべて入ったか
+                item['gt_regions'] = [{'a': x, 'b': y, 'state': '入っている' if any(a <= x and y <= b for a, b in regs)
+                                       else '欠けている' if overlaps(x, y, regs) else '見落とし'} for x, y in gi]
         out['conditions'][c] = item
     return out
 
@@ -553,6 +581,10 @@ def detect_scores(data, gt):
     for a, b in found:
         for t in range(max(0, a), min(T, b)):
             p[t] = 1
+    regs = data.get('regions') or found                      # 実際に1文字ずつに切る部分（広げた後）
+    gi = gt_half_open(gt)
+    contained = sum(any(a <= x and y_ <= b for a, b in regs) for x, y_ in gi)
+    auto = [region_auto(a, b, gi) for a, b in regs]
     tp = sum(1 for a, b in zip(y, p) if a and b)
     npred, ntrue = sum(p), sum(y)
     gr, pr = _runs(y), _runs(p)
@@ -560,7 +592,9 @@ def detect_scores(data, gt):
     pp, rr = tp / npred if npred else 0.0, tp / ntrue if ntrue else 0.0
     return {'tp': tp, 'n_pred': npred, 'n_true': ntrue, 'gt_regions': len(gr), 'gt_found': sum(any(ov(g, q) for q in pr) for g in gr),
             'pred_regions': len(pr), 'pred_hit': sum(any(ov(q, g) for g in gr) for q in pr),
-            'frame_p': round(pp, 3), 'frame_r': round(rr, 3), 'frame_f1': round(2 * pp * rr / (pp + rr), 3) if pp + rr else 0.0}
+            'frame_p': round(pp, 3), 'frame_r': round(rr, 3), 'frame_f1': round(2 * pp * rr / (pp + rr), 3) if pp + rr else 0.0,
+            'gt_contained': contained, 'cut_regions': len(regs), 'cut_ok': auto.count('全部入っている'),
+            'cut_missing': auto.count('文字が欠けている'), 'cut_nofs': auto.count('指文字がない')}
 
 
 def det_total(rows):
@@ -568,9 +602,14 @@ def det_total(rows):
     p, r = (tp / npred if npred else 0.0), (tp / ntrue if ntrue else 0.0)
     g, gf = sum(x['gt_regions'] for x in rows), sum(x['gt_found'] for x in rows)
     q, qh = sum(x['pred_regions'] for x in rows), sum(x['pred_hit'] for x in rows)
+    gc = sum(x.get('gt_contained', 0) for x in rows)
+    cr, co = sum(x.get('cut_regions', 0) for x in rows), sum(x.get('cut_ok', 0) for x in rows)
     return {'videos': len(rows), 'frame_p': round(p, 3), 'frame_r': round(r, 3), 'frame_f1': round(2 * p * r / (p + r), 3) if p + r else 0.0,
             'gt_regions': g, 'gt_found': gf, 'word_recall': round(gf / g, 3) if g else None,
-            'pred_regions': q, 'pred_hit': qh, 'region_precision': round(qh / q, 3) if q else None}
+            'pred_regions': q, 'pred_hit': qh, 'region_precision': round(qh / q, 3) if q else None,
+            'gt_contained': gc, 'contain_rate': round(gc / g, 3) if g else None,
+            'cut_regions': cr, 'cut_ok': co, 'cut_ok_rate': round(co / cr, 3) if cr else None,
+            'cut_missing': sum(x.get('cut_missing', 0) for x in rows), 'cut_nofs': sum(x.get('cut_nofs', 0) for x in rows)}
 
 
 # ---------------------------------------------------------------- 集計・表に反映
@@ -683,6 +722,12 @@ def reflect():
                                '認識率': round(100 * dt['word_recall'], 1) if dt['word_recall'] is not None else None,
                                '区間の適合率': round(100 * dt['region_precision'], 1) if dt['region_precision'] is not None else None,
                                'フレームF1': dt['frame_f1'], '文章数': dt['videos']})
+                sc.write_rows(cols, rows, f'{short} 自動 全部入って切れた部分',
+                              {'サンプル数': dt['cut_regions'], '正認識': dt['cut_ok'], '誤認識': dt['cut_regions'] - dt['cut_ok'],
+                               '認識率': round(100 * dt['cut_ok_rate'], 1) if dt['cut_ok_rate'] is not None else None,
+                               '内訳 文字が欠けている': dt['cut_missing'], '内訳 指文字がない': dt['cut_nofs'],
+                               '正解の区間が全部入った': f"{dt['gt_contained']} / {dt['gt_regions']}", '文章数': dt['videos']})
+                written += 1
                 written += 1
             a = item['auto']
             if not a['videos']:
