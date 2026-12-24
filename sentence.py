@@ -432,6 +432,47 @@ def gt_half_open(gt):
     return [(int(x), int(y) + 1) for x, y, *_ in gt['intervals']]
 
 
+def video_find_auto(regs, gi):
+    """
+    動画ごとの「指文字の部分」の自動判定（1つの動画に指文字の単語が1つ）:
+      正解の区間のフレームが、見つけた部分（いくつに切れていてもよい）にすべて入っている → 正しく見つけた（指文字でない部分を余分に見つけていてもよい）
+      どれかの正解の区間に1フレームも重ならない → 見落とし
+      それ以外（部分のつなぎ目にすき間がある・端が欠けている）→ 自動で決めない（目で見る）
+    """
+    if not gi:
+        return None
+    cov = []
+    for x, y in gi:
+        inside = sum(max(0, min(b, y) - max(a, x)) for a, b in merge_runs(regs))
+        cov.append(inside / max(1, y - x))
+    if all(c >= 1 for c in cov):
+        return JUDGES['find']['values'][0]
+    if any(c == 0 for c in cov):
+        return JUDGES['find']['values'][1]
+    return None
+
+
+def merge_runs(regs):
+    out = []
+    for a, b in sorted((int(a), int(b)) for a, b in regs):
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return out
+
+
+def judgments_of(stored, data, gt):
+    """目で見てつけた判定に、正解の区間から決まる「指文字の部分」の自動判定を足す（目で見た判定が優先）。(判定, 自動の項目)"""
+    j = dict(stored)
+    if 'find' not in j and data is not None and gt is not None and not gt['auto']:
+        a = video_find_auto(data.get('regions', []), gt_half_open(gt))
+        if a:
+            j['find'] = a
+            return j, ['find']
+    return j, []
+
+
 def region_values(regs, stored, gi):
     """
     部分ごとの判定。目で見てつけた判定があればそれ、無くて正解の区間から「全部入っている」とわかる部分は自動で 正検出：全部入っている
@@ -469,8 +510,9 @@ def video_info(video, words=None, all_=None):
     for c in run_keys():
         r = res.get(video, {}).get(c)
         data = load_data(r)
+        js, ja = judgments_of(jud.get(video, {}).get(c, {}), data, gt)
         item = {**key_info(c), 'error': r['error'] if r is not None else None, 'data': data,
-                'judgments': jud.get(video, {}).get(c, {}), 'memo': memo.get(video, {}).get(c, '')}
+                'judgments': js, 'judge_auto': ja, 'memo': memo.get(video, {}).get(c, '')}
         if data is not None and out['words'] is not None and data.get('stage', 'letters') == 'letters':
             item['auto'] = auto_judge(data, out['words'])
         if data is not None:
@@ -684,12 +726,15 @@ def summary(folder=None):
             row['judge'][k] = {v: 0 for v in j['values']}
         tot = {m: {'words': 0, 'found': 0, 'sent_ok': 0, 'extra': 0, 'all_ok': 0} for m in MODELS}
         n_auto = clips = letters = 0
+        row['judge_auto'] = 0
         for v in list_videos(folder):
             r = res.get(v, {}).get(c)
             if r is None or not r['data']:
                 continue
             row['videos'] += 1
-            for k, val in jud.get(v, {}).get(c, {}).items():
+            js, ja = judgments_of(jud.get(v, {}).get(c, {}), load_data(r), gt_for(paths.get(v) or resolve_video(v).resolve(), gts))
+            row['judge_auto'] += len(ja)
+            for k, val in js.items():
                 if k in row['judge'] and val in row['judge'][k]:
                     row['judge'][k][val] += 1
             if words.get(v) is None or load_data(r).get('stage', 'letters') == 'regions':

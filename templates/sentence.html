@@ -347,7 +347,7 @@ function cardHtml(c) {
   if (x.stage === 'regions' || !showLetters) {
     if (x.stage === 'regions') h += `<div class="msg" style="margin:6px 0">1文字ずつにはまだ切っていません　<button class="act secondary" style="font-size:12px;padding:3px 10px" onclick="cutLetters()">✂ この動画を1文字ずつに切る</button></div>`;
     h += detHtml(x);
-    h += '<div class="judges">' + ['find'].map(k => `<div>${esc(JUDGES[k].name)}（動画全体）</div><div>${JUDGES[k].values.map((v, i) =>
+    h += '<div class="judges">' + ['find'].map(k => `<div>${esc(JUDGES[k].name)}（動画全体）${(x.judge_auto || []).includes(k) ? '<br><small style="color:#2e9b4f">正解の区間から自動</small>' : ''}</div><div>${JUDGES[k].values.map((v, i) =>
         `<button class="${x.judgments[k] === v ? 'on' + (i === 0 ? ' good' : '') : ''}" onclick="judge('${c}','${k}','${esc(v)}')">${esc(v)}</button>`).join('')}</div>`).join('') + '</div>';
     h += `<input class="memo" placeholder="メモ（どこを見落とした・どの手話を指文字とした など）" value="${esc(x.memo)}" onchange="saveMemo('${c}', this.value)">`;
     return h + '</div>';
@@ -361,7 +361,7 @@ function cardHtml(c) {
       <div>${cl.n}（${cl.seg[0]}〜${cl.seg[1] - 1}）</div></div>`).join('') + (x.clips && x.clips.length ? '' : '<div class="msg">切った文字はありません</div>') + '</div>';
   h += detHtml(x);
   h += autoHtml(x);
-  h += '<div class="judges">' + JKEYS.map(k => `<div>${esc(JUDGES[k].name)}</div><div>${JUDGES[k].values.map((v, i) =>
+  h += '<div class="judges">' + JKEYS.map(k => `<div>${esc(JUDGES[k].name)}${(x.judge_auto || []).includes(k) ? '<br><small style="color:#2e9b4f">正解の区間から自動</small>' : ''}</div><div>${JUDGES[k].values.map((v, i) =>
       `<button class="${x.judgments[k] === v ? 'on' + (i === 0 ? ' good' : '') : ''}" onclick="judge('${c}','${k}','${esc(v)}')">${esc(v)}</button>`).join('')}</div>`).join('') + '</div>';
   h += `<input class="memo" placeholder="メモ（どこを見落とした・どの手話を指文字とした など）" value="${esc(x.memo)}" onchange="saveMemo('${c}', this.value)">`;
   return h + '</div>';
@@ -455,7 +455,7 @@ function autoHtml(x) {
   return h + '</div>';
 }
 async function judge(c, k, v) {
-  const now = info.conditions[c].judgments[k];
+  const x = info.conditions[c], now = (x.judge_auto || []).includes(k) ? null : x.judgments[k];   // 自動の判定は押すと目で見た判定に
   info = await put('/api/sentence/judge', {video: current, condition: c, kind: k, value: now === v ? '' : v});
   render();
   const it = videos.find(x => x.video === current);
@@ -514,7 +514,7 @@ async function openSummary() {
   h += '</table><table><tr><th class="l">条件</th><th>切った動画</th>' + JKEYS.map(k => `<th colspan="${JUDGES[k].values.length}">${esc(JUDGES[k].name)}</th>`).join('') + '</tr>';
   h += '<tr><th></th><th></th>' + JKEYS.map(k => JUDGES[k].values.map(v => `<th>${esc(v)}</th>`).join('')).join('') + '</tr>';
   for (const s of d.summary) {
-    h += `<tr><td class="l">${esc(s.title)}</td><td>${s.videos}</td>` + JKEYS.map(k => {
+    h += `<tr><td class="l">${esc(s.title)}${s.judge_auto ? `<br><small>指文字の部分のうち自動 ${s.judge_auto}</small>` : ''}</td><td>${s.videos}</td>` + JKEYS.map(k => {
       const n = Object.values(s.judge[k]).reduce((a, b) => a + b, 0);
       return JUDGES[k].values.map((v, i) => `<td>${i === 0 ? '<b>' : ''}${pct(s.judge[k][v], n)}${i === 0 ? '</b>' : ''}</td>`).join('');
     }).join('') + '</tr>';
