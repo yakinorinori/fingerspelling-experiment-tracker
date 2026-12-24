@@ -47,6 +47,9 @@ JUDGES = {
     'rec_unified': {'name': '認識（統一モデル）', 'values': ['合っている', '一部合っている', '間違い']},
     'rec_existing': {'name': '認識（既存）', 'values': ['合っている', '一部合っている', '間違い']},
 }
+# 見つけた部分ごとの判定（最初の値が「正しい」）。見落としは正解の区間から自動で数える
+REGION_VALUES = ['合っている', '短い', '長い', 'ずれた', '指文字じゃない']
+STAGES = {'regions': '指文字の部分を見つけるだけ', 'letters': '1文字ずつに切って認識まで'}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sentence_results (
@@ -65,6 +68,15 @@ CREATE TABLE IF NOT EXISTS sentence_judgments (
     value      TEXT,
     updated_at TEXT,
     PRIMARY KEY (video, condition, kind)
+);
+CREATE TABLE IF NOT EXISTS sentence_region_judgments (
+    video      TEXT NOT NULL,
+    condition  TEXT NOT NULL,     -- 条件|モデル
+    a          INTEGER NOT NULL,  -- 見つけた部分 [a, b) フレーム
+    b          INTEGER NOT NULL,
+    value      TEXT,
+    updated_at TEXT,
+    PRIMARY KEY (video, condition, a, b)
 );
 CREATE TABLE IF NOT EXISTS sentence_memos (
     video      TEXT NOT NULL,
@@ -93,7 +105,8 @@ def default_settings():
     video_root = sc.find_character_repo().parent.parent / 'Fingerspelling' / 'Video'
     d = video_root / '単語分割' / '手話指文字動画実験001'
     return {'dirs': [{'name': d.name, 'path': str(d)}], 'seg_repo': str(find_seg_repo()),
-            'models': [], 'conditions': ['s_lh_loc3class', 's_fsmodel3class'], 'python': sys.executable}
+            'models': [], 'conditions': ['s_lh_loc3class', 's_fsmodel3class'], 'python': sys.executable,
+            'stage': 'regions'}
 
 
 def load_settings():
@@ -116,6 +129,8 @@ def save_settings(new):
     if 'models' in new:
         s['models'] = [str(m).strip() for m in new['models'] if str(m).strip()]
     s.pop('model', None)
+    if new.get('stage') in STAGES:
+        s['stage'] = new['stage']
     if 'dirs' in new:
         used, dirs = set(), []
         for d in new['dirs']:
@@ -237,7 +252,22 @@ def auto_judge(data, words_text):
 
 
 # ---------------------------------------------------------------- 切る・認識する（sentence.py を別のプロセスで）
-def run_video(video, force=False, conditions=None, models=None):
+def stage_of(r):
+    """保存した結果がどこまで済んでいるか（regions / letters）"""
+    if r is None or not r['data']:
+        return None
+    return 'regions' if '"stage": "regions"' in r['data'] else 'letters'
+
+
+def need_run(r, letters):
+    """まだ切っていない（失敗も済みとみなす）か、1文字ずつに切る設定なのに部分を見つけただけ"""
+    return r is None or (letters and stage_of(r) == 'regions')
+
+
+def run_video(video, force=False, conditions=None, models=None, letters=None):
+    """letters：1文字ずつに切って認識まで（None なら ⚙設定の stage）"""
+    if letters is None:
+        letters = load_settings().get('stage', 'regions') == 'letters'
     path = resolve_video(video)
     s = load_settings()
     repo = Path(s['seg_repo']).expanduser()
@@ -251,6 +281,8 @@ def run_video(video, force=False, conditions=None, models=None):
            '--conditions', ','.join(conds), '--models', ','.join(models)]
     if force:
         cmd.append('--force')
+    if not letters:
+        cmd.append('--regions-only')
     with _run_lock:
         res = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True)
     if res.returncode != 0:
@@ -358,11 +390,26 @@ def all_results():
     return res, jud, memo
 
 
+def region_judgments():
+    """{動画: {条件|モデル: {'a-b': 値}}}"""
+    with db() as con:
+        rows = con.execute('SELECT * FROM sentence_region_judgments').fetchall()
+    out = {}
+    for r in rows:
+        out.setdefault(r['video'], {}).setdefault(r['condition'], {})[f"{r['a']}-{r['b']}"] = r['value']
+    return out
+
+
+def overlaps(a, b, ivs):
+    return any(min(b, int(y)) > max(a, int(x)) for x, y in ivs)
+
+
 def video_info(video, words=None, all_=None):
     words = load_words() if words is None else words
     res, jud, memo = all_ or all_results()
     gt = gt_for(resolve_video(video).resolve())
-    out = {'video': video, 'folder': video.partition('/')[0], 'words': words.get(video),
+    rj = region_judgments()
+    out = {'video': video, 'folder': video.partition('/')[0], 'words': words.get(video), 'stage_setting': load_settings().get('stage', 'regions'),
            'conditions': {}, 'keys': [key_info(k) for k in run_keys()],
            'gt': gt, 'trained': bool(gt) and is_trained(resolve_video(video).resolve(), trained_videos())}
     for c in run_keys():
@@ -370,12 +417,20 @@ def video_info(video, words=None, all_=None):
         data = json.loads(r['data']) if r is not None and r['data'] else None
         item = {**key_info(c), 'error': r['error'] if r is not None else None, 'data': data,
                 'judgments': jud.get(video, {}).get(c, {}), 'memo': memo.get(video, {}).get(c, '')}
-        if data is not None and out['words'] is not None:
+        if data is not None and out['words'] is not None and data.get('stage', 'letters') == 'letters':
             item['auto'] = auto_judge(data, out['words'])
         if data is not None:
             item['clips'] = [{'n': i + 1, 'seg': data['segments'][i]} for i in range(len(data.get('clips', [])))]
         if data is not None and gt is not None and not gt['auto']:
             item['det'] = detect_scores(data, gt)
+        if data is not None:
+            item['stage'] = data.get('stage', 'letters')
+            rjv = rj.get(video, {}).get(c, {})
+            gi = [iv[:2] for iv in (gt or {}).get('intervals', [])] if gt and not gt['auto'] else None
+            item['regions'] = [{'a': a, 'b': b, 'value': rjv.get(f'{a}-{b}', ''),
+                                'gt': None if gi is None else overlaps(a, b, gi)} for a, b in data.get('regions', [])]
+            if gi is not None:                                # 正解の区間ごとに、見つけた部分と重なったか
+                item['gt_regions'] = [{'a': int(x), 'b': int(y), 'found': overlaps(int(x), int(y), data.get('regions', []))} for x, y in gi]
         out['conditions'][c] = item
     return out
 
@@ -524,9 +579,24 @@ def summary(folder=None):
     res, jud, _ = all_results()
     gts, trained = load_gt(), trained_videos()
     paths = {v: str(resolve_video(v).resolve()) for v in list_videos(folder)}
+    rj = region_judgments()
     out = []
     for c in run_keys():
         row = {**key_info(c), 'videos': 0, 'judge': {}, 'auto': {}}
+        reg = {'counts': {x: 0 for x in REGION_VALUES}, 'regions': 0, 'judged': 0, 'videos': 0}
+        for v in paths:                                          # 見つけた部分ごとの目で見た判定（今の部分だけ数える）
+            r = res.get(v, {}).get(c)
+            if r is None or not r['data']:
+                continue
+            cur = {f'{a}-{b}' for a, b in json.loads(r['data']).get('regions', [])}
+            js = {k: x for k, x in rj.get(v, {}).get(c, {}).items() if k in cur and x in reg['counts']}
+            reg['regions'] += len(cur)
+            if js:
+                reg['videos'] += 1
+                reg['judged'] += len(js)
+                for x in js.values():
+                    reg['counts'][x] += 1
+        row['region_judge'] = reg
         det_rows, n_trained = [], 0
         for v, p in paths.items():
             r, g = res.get(v, {}).get(c), gt_for(p, gts)
@@ -551,7 +621,7 @@ def summary(folder=None):
             for k, val in jud.get(v, {}).get(c, {}).items():
                 if k in row['judge'] and val in row['judge'][k]:
                     row['judge'][k][val] += 1
-            if words.get(v) is None:
+            if words.get(v) is None or stage_of(r) == 'regions':
                 continue
             a = auto_judge(json.loads(r['data']), words[v])
             n_auto += 1
@@ -599,6 +669,13 @@ def reflect():
                               {'サンプル数': n, '正認識': good, '誤認識': n - good, '認識率': round(100 * good / n, 1),
                                **{f'内訳 {v}': cnt[v] for v in j['values'][1:]}})
                 written += 1
+            rg = item.get('region_judge') or {}
+            if rg.get('judged'):
+                n, good = rg['judged'], rg['counts'][REGION_VALUES[0]]
+                sc.write_rows(cols, rows, f'{short} 見つけた部分ごと',
+                              {'サンプル数': n, '正認識': good, '誤認識': n - good, '認識率': round(100 * good / n, 1),
+                               **{f'内訳 {x}': rg['counts'][x] for x in REGION_VALUES[1:]}, '文章数': rg['videos']})
+                written += 1
             dt = item.get('det') or {}
             if dt.get('videos'):
                 sc.write_rows(cols, rows, f'{short} 自動 指文字の部分',
@@ -636,7 +713,7 @@ def reflect():
 # ---------------------------------------------------------------- 画面・API
 @bp.route('/sentence')
 def page():
-    return render_template('sentence.html', conditions=CONDITIONS, models=MODELS, judges=JUDGES)
+    return render_template('sentence.html', conditions=CONDITIONS, models=MODELS, judges=JUDGES, region_values=REGION_VALUES)
 
 
 @bp.route('/api/sentence/settings', methods=['GET', 'PUT'])
@@ -724,7 +801,9 @@ class Prefetch:
                 rest = [v for v in vids if v != focus]      # 開いた動画の次は、正解の区間がある動画から先に
                 vids = ([focus] if focus in vids else []) + [v for v in rest if v in has_gt] + [v for v in rest if v not in has_gt]
                 res, _, _ = all_results()
-                pending = [v for v in vids if any(k not in res.get(v, {}) for k in keys) and (v, keys) not in self.failed]
+                letters = load_settings().get('stage', 'regions') == 'letters'
+                pending = [v for v in vids if any(need_run(res.get(v, {}).get(k), letters) for k in keys)
+                           and (v, keys) not in self.failed]
                 self.state.update(total=len(vids), done=len(vids) - len(pending), running=bool(pending),
                                   gt_total=len(has_gt), gt_done=len([v for v in has_gt if v not in pending]))
                 gt_pending = [v for v in pending if v in has_gt]
@@ -812,6 +891,36 @@ def api_judge():
             con.execute('DELETE FROM sentence_judgments WHERE video=? AND condition=? AND kind=?',
                         (d['video'], d['condition'], d['kind']))
     return jsonify(video_info(d['video']))
+
+
+@bp.route('/api/sentence/region_judge', methods=['PUT'])
+def api_region_judge():
+    """見つけた部分ごとの判定 {video, condition, a, b, value}（value が空なら消す）"""
+    d = request.json or {}
+    if not valid_cond(str(d.get('condition', '')).partition('|')[0]):
+        abort(400)
+    a, b = int(d['a']), int(d['b'])
+    with db() as con:
+        if d.get('value'):
+            if d['value'] not in REGION_VALUES:
+                abort(400)
+            con.execute('INSERT OR REPLACE INTO sentence_region_judgments VALUES (?,?,?,?,?,?)',
+                        (d['video'], d['condition'], a, b, d['value'], datetime.now().isoformat(timespec='seconds')))
+        else:
+            con.execute('DELETE FROM sentence_region_judgments WHERE video=? AND condition=? AND a=? AND b=?',
+                        (d['video'], d['condition'], a, b))
+    return jsonify(video_info(d['video']))
+
+
+@bp.route('/api/sentence/letters', methods=['POST'])
+def api_letters():
+    """この動画を、見つけた部分の中で1文字ずつに切って認識する（⚙設定が「部分だけ」でも）"""
+    d = request.json or {}
+    try:
+        errors = run_video(d.get('video', ''), letters=True)
+    except RuntimeError as e:
+        return jsonify({'error': str(e)}), 500
+    return jsonify({'errors': errors, 'info': video_info(d['video'])})
 
 
 @bp.route('/api/sentence/memo', methods=['PUT'])

@@ -57,6 +57,13 @@
   .judges { display: grid; grid-template-columns: 140px 1fr; gap: 4px 8px; margin-top: 8px; align-items: center; font-size: 12px; }
   .judges button { font-size: 11px; padding: 3px 9px; border: 1px solid #bbb; background: #fff; border-radius: 10px; cursor: pointer; margin-right: 3px; }
   .judges button.on { background: #4a7bd0; border-color: #4a7bd0; color: #fff; }
+  .regs { margin: 4px 0 8px; font-size: 12px; }
+  .regs .rrow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 3px 0; border-bottom: 1px dashed #eee; }
+  .regs .play { font-size: 12px; padding: 2px 9px; border: 1px solid #4a7bd0; background: #fff; color: #4a7bd0; border-radius: 10px; cursor: pointer; }
+  .regs .play.gt { border-color: #2e9b4f; color: #2e9b4f; }
+  .regs .rb { font-size: 11px; padding: 2px 8px; border: 1px solid #bbb; background: #fff; border-radius: 10px; cursor: pointer; }
+  .regs .rb.on { background: #4a7bd0; border-color: #4a7bd0; color: #fff; } .regs .rb.on.good { background: #2e9b4f; border-color: #2e9b4f; }
+  .regs .tm { font-family: Menlo, monospace; color: #667; font-size: 11px; }
   .mtab { font-size: 12px; padding: 3px 10px; border: 1px solid #4a7bd0; background: #fff; color: #4a7bd0; border-radius: 12px; cursor: pointer; margin-left: 3px; }
   .mtab.on { background: #4a7bd0; color: #fff; }
   .judges button.on.good { background: #2e9b4f; border-color: #2e9b4f; }
@@ -142,6 +149,9 @@
   <div class="field"><label>文章動画のフォルダ（1行に「呼び名 | パス」か パスだけ）</label>
     <textarea id="sDirs" rows="3" style="width:100%;font-size:12px;padding:5px"></textarea><div class="msg" id="sDirsOk"></div></div>
   <div class="field"><label>fingerspelling-segmentation-3class の場所</label><input id="sRepo"><div class="msg" id="sRepoOk"></div></div>
+  <div class="field"><label>どこまでやるか</label>
+    <label style="font-size:12px;display:inline-flex;gap:4px;margin-right:14px"><input type="radio" name="sStage" value="regions" style="width:auto"> 指文字の部分を見つけるだけ（速い。1文字ずつには動画ごとに ✂ で切る）</label>
+    <label style="font-size:12px;display:inline-flex;gap:4px"><input type="radio" name="sStage" value="letters" style="width:auto"> 1文字ずつに切って認識まで</label></div>
   <div class="field"><label>使う切り方（いくつでも。既定は 左手＋指文字らしさ→3クラス と 指文字モデル→3クラス。［ ］つきは学習した指文字モデルを1つずつ選んで比べる）</label><div style="margin-bottom:4px"><button class="act secondary" type="button" onclick="pickFs('k_x')" style="font-size:11px;padding:2px 8px">比べる組を選ぶ（学習なし・k_all・x_base・x_P・x_C1・x_C3・x_all）</button>
     <button class="act secondary" type="button" onclick="pickFs('all')" style="font-size:11px;padding:2px 8px">指文字モデルを全部</button>
     <button class="act secondary" type="button" onclick="pickFs('none')" style="font-size:11px;padding:2px 8px">指文字モデルを外す</button></div>
@@ -175,6 +185,8 @@ let KEYS = [], curModel = '';            // KEYS: 比べる組み合わせ [{key
 const MODELS = Object.fromEntries({{ models.items() | list | tojson }});
 const JUDGES = {{ judges | tojson }};
 const JKEYS = ['find', 'cut', 'rec_unified', 'rec_existing'];
+const RVALS = {{ region_values | tojson }};
+let stopAt = null;                     // 区間だけ再生するときの終わり（フレーム）
 let videos = [], folderSel = '', current = null, info = null, fps = 30, frames = 0;
 const player = document.getElementById('player');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -299,19 +311,37 @@ function draw() {
   document.getElementById('frameInfo').textContent = `フレーム ${f} / ${frames ? frames - 1 : '－'}`;
 }
 const curFrame = () => Math.floor(player.currentTime * fps + 1e-3);
-function seek(f) { player.pause(); player.currentTime = (f + 0.5) / fps; }
+function seek(f) { stopAt = null; player.pause(); player.currentTime = (f + 0.5) / fps; }
+function playRange(a, b) {             // [a, b) だけ再生して止める
+  player.pause(); player.currentTime = (a + 0.5) / fps; stopAt = b; player.play();
+}
 function step(k) { seek(Math.max(0, curFrame() + k)); }
 function togglePlay() { player.paused ? player.play() : player.pause(); }
 player.addEventListener('timeupdate', draw);
-(function loop() { if (!player.paused) draw(); requestAnimationFrame(loop); })();
+(function loop() {
+  if (!player.paused) {
+    if (stopAt !== null && curFrame() >= stopAt) { player.pause(); stopAt = null; }
+    draw();
+  }
+  requestAnimationFrame(loop);
+})();
 
 // ---------------------------------------------------------------- 条件ごとのカード
 function lettersOf(rec, m) { return rec && rec[m] ? rec[m].map(x => x[0]) : []; }
 function cardHtml(c) {
   const x = info.conditions[c];
-  let h = `<div class="card"><h3><span>■ ${esc(x.title)}</span><small>${x.data ? `${esc(x.data.model_title || x.data.model)} ／ 指文字の部分 ${x.data.regions.length || '－'} ／ 切った文字 ${x.data.segments.length} 本` : ''}</small></h3>`;
+  let h = `<div class="card"><h3><span>■ ${esc(x.title)}</span><small>${x.data ? `${esc(x.data.model_title || x.data.model)} ／ 指文字の部分 ${x.data.regions.length || '－'} ／ ${x.stage === 'regions' ? '1文字ずつは未' : `切った文字 ${x.data.segments.length} 本`}` : ''}</small></h3>`;
   if (x.error) h += `<div class="msg err">${esc(x.error)}</div>`;
   if (!x.data) return h + (x.error ? '' : '<div class="msg">まだ切っていません</div>') + '</div>';
+  h += regionsHtml(c, x);
+  if (x.stage === 'regions') {
+    h += `<div class="msg" style="margin:6px 0">1文字ずつにはまだ切っていません　<button class="act secondary" style="font-size:12px;padding:3px 10px" onclick="cutLetters()">✂ この動画を1文字ずつに切る</button></div>`;
+    h += detHtml(x);
+    h += '<div class="judges">' + ['find'].map(k => `<div>${esc(JUDGES[k].name)}（動画全体）</div><div>${JUDGES[k].values.map((v, i) =>
+        `<button class="${x.judgments[k] === v ? 'on' + (i === 0 ? ' good' : '') : ''}" onclick="judge('${c}','${k}','${esc(v)}')">${esc(v)}</button>`).join('')}</div>`).join('') + '</div>';
+    h += `<input class="memo" placeholder="メモ（どこを見落とした・どの手話を指文字とした など）" value="${esc(x.memo)}" onchange="saveMemo('${c}', this.value)">`;
+    return h + '</div>';
+  }
   const rec = x.data.recognized;
   const tags = [['unified', '統'], ['static', '静'], ['dynamic', '動']];
   h += '<div class="clips">' + (x.clips || []).map((cl, k) => `<div class="clip">
@@ -325,6 +355,40 @@ function cardHtml(c) {
       `<button class="${x.judgments[k] === v ? 'on' + (i === 0 ? ' good' : '') : ''}" onclick="judge('${c}','${k}','${esc(v)}')">${esc(v)}</button>`).join('')}</div>`).join('') + '</div>';
   h += `<input class="memo" placeholder="メモ（どこを見落とした・どの手話を指文字とした など）" value="${esc(x.memo)}" onchange="saveMemo('${c}', this.value)">`;
   return h + '</div>';
+}
+function regionsHtml(c, x) {           // 見つけた部分ごとに ▶ 再生と判定。正解の区間も ▶ で見られる
+  const t = f => (f / fps).toFixed(1);
+  let h = '<div class="regs">';
+  if (!(x.regions || []).length) h += '<div class="msg">指文字の部分は見つかりませんでした</div>';
+  (x.regions || []).forEach((r, i) => {
+    h += `<div class="rrow"><button class="play" onclick="playRange(${r.a}, ${r.b})">▶ 部分 ${i + 1}</button>
+      <span class="tm">${r.a}〜${r.b - 1}（${t(r.a)}〜${t(r.b)}秒）</span>` +
+      (r.gt === null ? '' : `<span class="badge ${r.gt ? 'ok' : 'ng'}" title="正解の区間と重なるか">${r.gt ? '正解と重なる' : '正解と重ならない'}</span>`) +
+      RVALS.map((v, k) => `<button class="rb ${r.value === v ? 'on' + (k === 0 ? ' good' : '') : ''}" onclick="regionJudge('${c}', ${r.a}, ${r.b}, '${esc(v)}')">${esc(v)}</button>`).join('') + '</div>';
+  });
+  if (x.gt_regions && x.gt_regions.length) {
+    h += '<div class="rrow"><span class="msg">正解の区間：</span>' + x.gt_regions.map((g, i) =>
+      `<button class="play gt" onclick="playRange(${g.a}, ${g.b})" title="${g.a}〜${g.b - 1}">▶ ${i + 1}</button><span class="badge ${g.found ? 'ok' : 'ng'}">${g.found ? '見つけた' : '見落とし'}</span>`).join(' ') + '</div>';
+  }
+  return h + '</div>';
+}
+async function regionJudge(c, a, b, v) {
+  const r = (info.conditions[c].regions || []).find(r => r.a === a && r.b === b);
+  info = await put('/api/sentence/region_judge', {video: current, condition: c, a, b, value: r && r.value === v ? '' : v});
+  render();
+}
+async function cutLetters() {
+  if (!current) return;
+  const v = current, m = document.getElementById('runMsg');
+  m.className = 'msg'; m.textContent = '見つけた部分を1文字ずつに切って認識しています…';
+  try {
+    const d = await post('/api/sentence/letters', {video: v});
+    if (v !== current) return;
+    info = d.info;
+    m.textContent = Object.values(d.errors || {}).join('\n');
+    if (m.textContent) m.className = 'msg err';
+    render();
+  } catch (e) { m.className = 'msg err'; m.textContent = e.message; }
 }
 function detHtml(x) {                  // 指文字の区間の正解（アノテーション）と、見つけた部分を自動で比べる
   if (!info.gt || info.gt.auto) return '';
@@ -474,6 +538,7 @@ async function openSettings() {
   document.getElementById('sRepoOk').textContent = d.ok.seg_repo ? '✓' : '✗ sentence.py が見つかりません（git pull してください）';
   document.getElementById('sPython').value = s.python;
   document.getElementById('sPyOk').textContent = d.ok.python ? '✓' : '✗';
+  document.querySelectorAll('input[name=sStage]').forEach(x => { x.checked = x.value === (s.stage || 'regions'); });
   const sc = s.conditions && s.conditions.length ? s.conditions : ['s_lh_loc3class', 's_fsmodel3class'];
   const am = await api('/api/sentence/allmodels');
   const condList = Object.entries(CONDS).concat((am.fs_models || []).map(f => ['s_fsmodel3class@' + f.key, `${CONDS.s_fsmodel3class}［${f.key} ${f.title}］`]));
@@ -488,6 +553,7 @@ async function saveSettings() {
     .map(l => l.includes('|') ? {name: l.split('|')[0].trim(), path: l.split('|').slice(1).join('|').trim()} : {name: '', path: l});
   await put('/api/sentence/settings', {dirs, seg_repo: document.getElementById('sRepo').value,
     models: [...document.querySelectorAll('#sModels input:checked')].map(x => x.value),
+    stage: (document.querySelector('input[name=sStage]:checked') || {}).value,
     conditions: [...document.querySelectorAll('#sConds input:checked')].map(x => x.value), python: document.getElementById('sPython').value});
   closeModal('settingsModal');
   loadVideos();
