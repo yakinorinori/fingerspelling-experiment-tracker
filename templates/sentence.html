@@ -97,6 +97,8 @@
       <a class="back" href="/">← 実験記録に戻る</a>
       <select id="folderSel" style="margin-top:8px;width:100%;padding:4px;font-size:12px" onchange="folderSel=this.value; renderList()"></select>
       <label style="font-size:11px;display:block;margin-top:6px"><input type="checkbox" id="hideDone" onchange="renderList()"> 判定済みを隠す</label>
+      <label style="font-size:11px;display:block;margin-top:3px"><input type="checkbox" id="onlyNoFind" onchange="try { localStorage.setItem('sentenceOnlyNoFind', this.checked ? '1' : '0'); } catch (e) {} renderList()">
+        「指文字の部分」（動画全体）を判定していない動画だけ</label>
       <div class="counts" id="counts"></div>
     </div>
     <div id="videoList"></div>
@@ -194,6 +196,7 @@ const JUDGES = {{ judges | tojson }};
 const JKEYS = ['find', 'cut', 'rec_unified', 'rec_existing'];
 const RVALS = {{ region_values | tojson }};
 let stopAt = null;
+try { document.getElementById('onlyNoFind').checked = localStorage.getItem('sentenceOnlyNoFind') === '1'; } catch (e) {}
 let showLetters = false;               // 1文字ずつに切った結果（青・クリップ・認識）を見せるか（既定は見せない）
 try { showLetters = localStorage.getItem('sentenceShowLetters') === '1'; } catch (e) {}
 { const b = document.getElementById('showLetters'); if (b) b.checked = showLetters; }
@@ -224,15 +227,19 @@ function setKeys(keys) {
 const keysOf = m => KEYS.filter(k => k.model === m);
 const nJudged = v => KEYS.reduce((a, k) => a + (v.done[k.key] || 0), 0);
 const total = () => KEYS.length * JKEYS.length;
+function noFind(v) {                   // 使う条件のどれかで「指文字の部分」の判定（自動も含む）がまだ
+  return KEYS.some(k => !(v.find || {})[k.key]);
+}
 function shown() {
-  const hide = document.getElementById('hideDone').checked;
-  return videos.filter(v => (!folderSel || v.folder === folderSel) && (!hide || nJudged(v) < total() || v.video === current));
+  const hide = document.getElementById('hideDone').checked, nf = document.getElementById('onlyNoFind').checked;
+  return videos.filter(v => (!folderSel || v.folder === folderSel) && (!hide || nJudged(v) < total() || v.video === current)
+                         && (!nf || noFind(v) || v.video === current));
 }
 function renderList() {
   const vs = shown();
   const all = videos.filter(v => !folderSel || v.folder === folderSel);
   document.getElementById('counts').textContent =
-    `${all.length} 本 ／ 判定済み ${all.filter(v => nJudged(v) >= total()).length} ／ 正解の単語あり ${all.filter(v => v.words !== null).length}`;
+    `${all.length} 本 ／ 指文字の部分が未判定 ${all.filter(noFind).length} ／ 判定済み ${all.filter(v => nJudged(v) >= total()).length} ／ 正解の単語あり ${all.filter(v => v.words !== null).length}`;
   document.getElementById('videoList').innerHTML = vs.map(v => `<div class="vitem ${v.video === current ? 'active' : ''}" onclick="openVideo('${esc(v.video)}')">
       <div>${esc(v.video.slice(v.folder.length + 1))}</div>
       <div class="marks">${v.words !== null ? `<span class="tag ok">${esc(v.words || '（指文字なし）')}</span>` : ''}
@@ -459,7 +466,7 @@ async function judge(c, k, v) {
   info = await put('/api/sentence/judge', {video: current, condition: c, kind: k, value: now === v ? '' : v});
   render();
   const it = videos.find(x => x.video === current);
-  if (it) { it.done[c] = Object.keys(info.conditions[c].judgments).length; renderList(); }
+  if (it) { it.done[c] = Object.keys(info.conditions[c].judgments).length; (it.find = it.find || {})[c] = 'find' in info.conditions[c].judgments; renderList(); }
 }
 async function saveMemo(c, m) { await put('/api/sentence/memo', {video: current, condition: c, memo: m}); }
 async function saveWords() {

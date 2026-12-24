@@ -858,8 +858,15 @@ def api_videos():
     res, jud, _ = all_results()
     out = []
     keys = run_keys()
+    gts = load_gt()
     for v in list_videos():
-        out.append({'video': v, 'folder': v.partition('/')[0], 'words': words.get(v),
+        g = gt_for(resolve_video(v).resolve(), gts)
+        find = {}                                               # 「指文字の部分」（動画全体）が判定済みか（自動の判定も含む）
+        for c in keys:
+            r = res.get(v, {}).get(c)
+            js, _ = judgments_of(jud.get(v, {}).get(c, {}), load_data(r), g)
+            find[c] = 'find' in js
+        out.append({'video': v, 'folder': v.partition('/')[0], 'words': words.get(v), 'find': find,
                     'done': {c: len(jud.get(v, {}).get(c, {})) for c in keys},
                     'run': {c: c in res.get(v, {}) for c in keys}})
     return jsonify({'videos': out, 'folders': list(folders()), 'keys': [key_info(k) for k in keys]})
