@@ -125,6 +125,9 @@
     </div>
     <div class="tlwrap">
       <div id="tracks"></div>
+      <label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;margin-top:4px"><input type="checkbox" id="showLetters" style="width:auto"
+        onchange="showLetters = this.checked; try { localStorage.setItem('sentenceShowLetters', showLetters ? '1' : '0'); } catch (e) {} render()">
+        1文字ずつに切った結果も表示する（外すと、指文字の部分が正しく切れているかだけを見る）</label>
       <div class="legend">
         <span><span class="sw" style="background:#f3c26b"></span>見つけた指文字の部分</span>
         <span><span class="sw" style="background:#fae3b4"></span>前後に広げた分（1文字分ずつ）</span>
@@ -190,7 +193,10 @@ const MODELS = Object.fromEntries({{ models.items() | list | tojson }});
 const JUDGES = {{ judges | tojson }};
 const JKEYS = ['find', 'cut', 'rec_unified', 'rec_existing'];
 const RVALS = {{ region_values | tojson }};
-let stopAt = null;                     // 区間だけ再生するときの終わり（フレーム）
+let stopAt = null;
+let showLetters = false;               // 1文字ずつに切った結果（青・クリップ・認識）を見せるか（既定は見せない）
+try { showLetters = localStorage.getItem('sentenceShowLetters') === '1'; } catch (e) {}
+{ const b = document.getElementById('showLetters'); if (b) b.checked = showLetters; }
 let videos = [], folderSel = '', current = null, info = null, fps = 30, frames = 0;
 const player = document.getElementById('player');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -296,7 +302,7 @@ function draw() {
     g.fillStyle = '#f3c26b';                                     // 見つけた部分（橙）
     for (const [a, b] of d.regions_found || []) g.fillRect(X(a), 0, X(b) - X(a), H * 0.3);
     g.fillStyle = '#4a7bd0';
-    d.segments.forEach(([a, b], k) => { g.fillRect(X(a) + 1, H * 0.35, Math.max(2, X(b) - X(a) - 2), H * 0.3); });
+    if (showLetters) d.segments.forEach(([a, b], k) => { g.fillRect(X(a) + 1, H * 0.35, Math.max(2, X(b) - X(a) - 2), H * 0.3); });
     const line = (arr, color) => {
       if (!arr) return;
       g.strokeStyle = color; g.lineWidth = devicePixelRatio; g.beginPath();
@@ -334,12 +340,12 @@ player.addEventListener('timeupdate', draw);
 function lettersOf(rec, m) { return rec && rec[m] ? rec[m].map(x => x[0]) : []; }
 function cardHtml(c) {
   const x = info.conditions[c];
-  let h = `<div class="card"><h3><span>■ ${esc(x.title)}</span><small>${x.data ? `${esc(x.data.model_title || x.data.model)} ／ 指文字の部分 ${x.data.regions.length || '－'} ／ ${x.stage === 'regions' ? '1文字ずつは未' : `切った文字 ${x.data.segments.length} 本`}` : ''}</small></h3>`;
+  let h = `<div class="card"><h3><span>■ ${esc(x.title)}</span><small>${x.data ? `${esc(x.data.model_title || x.data.model)} ／ 指文字の部分 ${x.data.regions.length || '－'} ／ ${x.stage === 'regions' ? '1文字ずつは未' : showLetters ? `切った文字 ${x.data.segments.length} 本` : '1文字ずつは非表示'}` : ''}</small></h3>`;
   if (x.error) h += `<div class="msg err">${esc(x.error)}</div>`;
   if (!x.data) return h + (x.error ? '' : '<div class="msg">まだ切っていません</div>') + '</div>';
   h += regionsHtml(c, x);
-  if (x.stage === 'regions') {
-    h += `<div class="msg" style="margin:6px 0">1文字ずつにはまだ切っていません　<button class="act secondary" style="font-size:12px;padding:3px 10px" onclick="cutLetters()">✂ この動画を1文字ずつに切る</button></div>`;
+  if (x.stage === 'regions' || !showLetters) {
+    if (x.stage === 'regions') h += `<div class="msg" style="margin:6px 0">1文字ずつにはまだ切っていません　<button class="act secondary" style="font-size:12px;padding:3px 10px" onclick="cutLetters()">✂ この動画を1文字ずつに切る</button></div>`;
     h += detHtml(x);
     h += '<div class="judges">' + ['find'].map(k => `<div>${esc(JUDGES[k].name)}（動画全体）</div><div>${JUDGES[k].values.map((v, i) =>
         `<button class="${x.judgments[k] === v ? 'on' + (i === 0 ? ' good' : '') : ''}" onclick="judge('${c}','${k}','${esc(v)}')">${esc(v)}</button>`).join('')}</div>`).join('') + '</div>';
