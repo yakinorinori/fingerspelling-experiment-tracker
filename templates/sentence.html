@@ -63,6 +63,9 @@
   .regs .play.gt { border-color: #2e9b4f; color: #2e9b4f; }
   .regs .rb { font-size: 11px; padding: 2px 8px; border: 1px solid #bbb; background: #fff; border-radius: 10px; cursor: pointer; }
   .regs .rb.on { background: #4a7bd0; border-color: #4a7bd0; color: #fff; } .regs .rb.on.good { background: #2e9b4f; border-color: #2e9b4f; }
+  .rclip { width: 150px; height: 110px; background: #000; border-radius: 5px; cursor: pointer; flex: 0 0 auto; }
+  .gtstrip { background: #fff; border: 1px solid #b9dfc4; border-radius: 8px; padding: 8px 10px; margin-bottom: 12px; }
+  .gtstrip h3 { font-size: 13px; margin-bottom: 6px; color: #1b6e2e; }
   .regs .tm { font-family: Menlo, monospace; color: #667; font-size: 11px; }
   .mtab { font-size: 12px; padding: 3px 10px; border: 1px solid #4a7bd0; background: #fff; color: #4a7bd0; border-radius: 12px; cursor: pointer; margin-left: 3px; }
   .mtab.on { background: #4a7bd0; color: #fff; }
@@ -274,7 +277,7 @@ function render() {
     cv.onclick = e => { if (frames) seek(Math.floor(e.offsetX / cv.clientWidth * frames)); };
   }
   draw();
-  document.getElementById('cards').innerHTML = ks.map(k => cardHtml(k.key)).join('');
+  document.getElementById('cards').innerHTML = gtStripHtml() + ks.map(k => cardHtml(k.key)).join('');
 }
 function draw() {
   const f = curFrame();
@@ -357,12 +360,29 @@ function cardHtml(c) {
   h += `<input class="memo" placeholder="メモ（どこを見落とした・どの手話を指文字とした など）" value="${esc(x.memo)}" onchange="saveMemo('${c}', this.value)">`;
   return h + '</div>';
 }
+function rangeVideo(a, b, id) {        // 動画の [a, b) だけを見る小さい動画（クリックで頭から再生、終わりで止まる）
+  const src = '/api/sentence/video?path=' + encodeURIComponent(current) + `#t=${(a / fps).toFixed(3)},${(b / fps).toFixed(3)}`;
+  return `<video class="rclip" id="${id}" src="${src}" muted playsinline preload="metadata" data-a="${a}" data-b="${b}" onclick="clipPlay(this)" title="${a}〜${b - 1}"></video>`;
+}
+function clipPlay(v) {
+  const a = +v.dataset.a / fps, b = +v.dataset.b / fps;
+  if (!v.paused) { v.pause(); return; }
+  if (v.currentTime < a || v.currentTime >= b - 0.05) v.currentTime = a;
+  v.ontimeupdate = () => { if (v.currentTime >= b) { v.pause(); v.currentTime = a; } };
+  v.play();
+}
+function gtStripHtml() {               // 正解の指文字の区間（アノテーション）を動画で見る。条件によらず同じなので1回だけ
+  if (!info.gt || info.gt.auto || !(info.gt.intervals || []).length) return '';
+  const ivs = info.gt.intervals.map(iv => [+iv[0], +iv[1] + 1]);
+  return '<div class="gtstrip"><h3>■ 正解の指文字の区間（アノテーション）</h3><div class="clips">' + ivs.map(([a, b], i) =>
+    `<div class="clip">${rangeVideo(a, b, 'gt_' + i)}<div>正解 ${i + 1}（${a}〜${b - 1}・${(a / fps).toFixed(1)}〜${(b / fps).toFixed(1)}秒）</div></div>`).join('') + '</div></div>';
+}
 function regionsHtml(c, x) {           // 見つけた部分ごとに ▶ 再生と判定。正解の区間も ▶ で見られる
   const t = f => (f / fps).toFixed(1);
   let h = '<div class="regs">';
   if (!(x.regions || []).length) h += '<div class="msg">指文字の部分は見つかりませんでした</div>';
   (x.regions || []).forEach((r, i) => {
-    h += `<div class="rrow"><button class="play" onclick="playRange(${r.a}, ${r.b})">▶ 部分 ${i + 1}</button>
+    h += `<div class="rrow">${rangeVideo(r.a, r.b, `rg_${c}_${i}`)}<button class="play" onclick="playRange(${r.a}, ${r.b})">▶ 部分 ${i + 1}</button>
       <span class="tm">${r.a}〜${r.b - 1}（${t(r.a)}〜${t(r.b)}秒）</span>` +
       (r.auto ? `<span class="badge ${r.auto === RVALS[0] ? 'ok' : 'ng'}" title="正解の区間からの目安（手話が多すぎるかは目で見る）">正解から：${esc(r.auto)}</span>` : '') +
       '<span class="msg">判定</span>' + RVALS.map((v, k) => `<button class="rb ${r.value === v ? 'on' + (k === 0 ? ' good' : '') : ''}" onclick="regionJudge('${c}', ${r.a}, ${r.b}, '${esc(v)}')">${k === 0 ? '正検出：' : '誤検出：'}${esc(v)}</button>`).join('') + '</div>';
