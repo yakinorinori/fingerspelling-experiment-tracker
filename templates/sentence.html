@@ -173,7 +173,9 @@
 </div></div>
 
 <div class="modal" id="summaryModal"><div class="box">
-  <h3 style="margin-bottom:10px">📊 集計（<span id="sumFolder"></span>）</h3>
+  <h3 style="margin-bottom:6px">📊 集計（<span id="sumFolder"></span>）</h3>
+  <label style="font-size:12px;display:block;margin-bottom:8px"><input type="checkbox" id="sumAll" onchange="openSummary()" style="width:auto">
+    精度を出す動画以外も含める（既定は、正解の区間を付けて学習に使っていない動画＝実験001 の「検証に残す」だけ）　<span id="sumScope" class="msg"></span></label>
   <div id="sumBody"></div>
   <div class="hint">見つけた部分ごと：正検出＝指文字が全部入っている。誤検出＝文字が欠けている・指文字がない・手話が多すぎる。
     自動（正解の区間から）：全部入って切れた部分＝重なる正解の区間がすべて入っている部分（手話が多すぎるかは目で見る）。<br>目で見た判定：いちばん左の値が「正しい」。自動：正解の単語ごとに、認識した並びの中に続けて読めたか（小さい文字は普通の文字。
@@ -505,7 +507,8 @@ prefetchStatus();
 setInterval(() => { prefetchStatus(); if (!current) loadVideos(); }, 5000);
 
 async function openSummary() {
-  const d = await api('/api/sentence/summary?folder=' + encodeURIComponent(folderSel));
+  const d = await api('/api/sentence/summary?folder=' + encodeURIComponent(folderSel) + (document.getElementById('sumAll').checked ? '&all=1' : ''));
+  document.getElementById('sumScope').textContent = d.eval_only ? `精度を出す動画 ${d.eval_videos} 本（全 ${d.videos} 本）で集計` : `全 ${d.videos} 本で集計（学習に使った動画も含む）`;
   document.getElementById('sumFolder').textContent = folderSel || 'すべてのフォルダ';
   const pct = (a, n) => n ? `${a}（${Math.round(100 * a / n)}%）` : '－';
   const r = v => v === null || v === undefined ? '－' : v + '%';

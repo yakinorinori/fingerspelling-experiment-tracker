@@ -687,11 +687,27 @@ def det_total(rows):
 
 
 # ---------------------------------------------------------------- 集計・表に反映
-def summary(folder=None):
+def eval_set(folder=None):
+    """
+    精度を出す動画：正解の指文字の区間を付けた（自動で指文字なしではない）動画のうち、指文字モデルの学習に使っていないもの
+    （手話指文字動画実験001 なら train_fs.py --show の「検証に残す」103 本）
+    """
+    gts, trained = load_gt(), trained_videos()
+    out = {}
+    for v in list_videos(folder):
+        p = str(resolve_video(v).resolve())
+        g = gt_for(p, gts)
+        if g is not None and not g['auto'] and not is_trained(p, trained):
+            out[v] = p
+    return out
+
+
+def summary(folder=None, eval_only=True):
+    """eval_only：精度を出す動画（eval_set）だけで数える（既定）"""
     words = load_words()
     res, jud, _ = all_results()
     gts, trained = load_gt(), trained_videos()
-    paths = {v: str(resolve_video(v).resolve()) for v in list_videos(folder)}
+    paths = eval_set(folder) if eval_only else {v: str(resolve_video(v).resolve()) for v in list_videos(folder)}
     rj = region_judgments()
     out = []
     for c in run_keys():
@@ -731,7 +747,7 @@ def summary(folder=None):
         tot = {m: {'words': 0, 'found': 0, 'sent_ok': 0, 'extra': 0, 'all_ok': 0} for m in MODELS}
         n_auto = clips = letters = 0
         row['judge_auto'] = 0
-        for v in list_videos(folder):
+        for v in paths:
             r = res.get(v, {}).get(c)
             if r is None or not r['data']:
                 continue
@@ -829,13 +845,17 @@ def reflect():
         if not written:
             raise RuntimeError('まだ判定した動画がありません')
         note = (e['notes'] or '').rstrip()
+        ev = eval_set()
         stamp = (f"[文章動画で集計 {datetime.now().isoformat(timespec='minutes')}] フォルダ {'、'.join(folders())}。"
+                 f"精度は 正解の指文字の区間を付けた動画のうち指文字モデルの学習に使っていない {len(ev)} 本だけで出す"
+                 "（手話指文字動画実験001 は train_fs.py --show の「検証に残す」。一覧は fingerspelling-segmentation-3class/results/fs_split.csv）。"
                  "目で見た判定は 正認識＝正しく見つけた／正しく切れた／合っている。"
                  "自動は 正解の単語ごとに認識した並びの中に続けて読めたか（既存は区間ごとに静止SVMか動作指文字のどちらかを選べる）、"
                  "文章の正解率＝その文章の単語がすべて読めた割合、余分な区間＝単語に使われなかった区間の数")
         con.execute('UPDATE experiments SET columns=?, rows=?, status=?, notes=?, updated_at=? WHERE id=?',
                     (json.dumps(cols, ensure_ascii=False), json.dumps(rows, ensure_ascii=False),
-                     '実施中' if e['status'] == '予定' else e['status'], (note + '\n' if note else '') + stamp,
+                     '実施中' if e['status'] == '予定' else e['status'],
+                     '\n'.join([l for l in note.split('\n') if l and not l.startswith('[文章動画で集計')] + [stamp]),   # 前の集計の説明は置き換える
                      datetime.now().isoformat(timespec='seconds'), e['id']))
         return e['id']
 
@@ -1099,7 +1119,10 @@ def api_clip():
 
 @bp.route('/api/sentence/summary')
 def api_summary():
-    return jsonify({'summary': summary(request.args.get('folder') or None), 'judges': JUDGES, 'models': MODELS})
+    folder = request.args.get('folder') or None
+    eo = request.args.get('all') != '1'
+    return jsonify({'summary': summary(folder, eo), 'judges': JUDGES, 'models': MODELS, 'eval_only': eo,
+                    'eval_videos': len(eval_set(folder)), 'videos': len(list_videos(folder))})
 
 
 @bp.route('/api/sentence/allmodels')
